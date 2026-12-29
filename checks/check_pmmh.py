@@ -27,9 +27,12 @@ import numpy as np
 from checks.common import (
     CHECK_RESULTS_DIR,
     INFERENCE_CONFIG_PATH,
+    PARAMETER_LABELS,
+    PARAMETER_SYMBOLS,
     REPO_ROOT,
     describe_dataset,
     load_base_config,
+    monte_carlo_z,
     per_agent_pf_loglik_function,
 )
 from checks.plotting import mark_true_value, save_figure, style_axes
@@ -58,8 +61,6 @@ CHAINS = {
 }
 CHAIN_COLORS = {"A": "0.15", "B": "C0", "C": "C2", "D": "C3", "E": "C1"}
 STANDARD_PMMH_ITERATIONS, STANDARD_PMMH_BURN_IN = 2000, 500
-PARAMETER_SYMBOLS = {"self_weight": r"\lambda", "process_noise_sd": r"\sigma_p", "expression_noise_sd": r"\sigma_e"}
-PARAMETER_LABELS = {"self_weight": "λ", "process_noise_sd": "σ_p", "expression_noise_sd": "σ_e"}
 NOISE_CHECK_DRAWS = 50
 NOISE_CHECK_SEED = 2024
 AUTOCORRELATION_LAGS = (1, 10, 50, 100, 200)
@@ -129,9 +130,8 @@ def print_comparison(summaries: dict, reference: str, others: tuple[str, ...], h
         cells = [f"{reference} {reference_row['mean']:.4f} [{reference_row['low']:.4f}, {reference_row['high']:.4f}]"]
         for other in others:
             row = summaries[other]["parameters"][name]
-            monte_carlo_se = np.hypot(reference_row["sd"] / np.sqrt(reference_row["ess"]), row["sd"] / np.sqrt(row["ess"]))
             cells.append(f"{other} {row['mean']:.4f} [{row['low']:.4f}, {row['high']:.4f}] "
-                         f"(z = {(row['mean'] - reference_row['mean']) / monte_carlo_se:+.1f})")
+                         f"(z = {monte_carlo_z(row, reference_row):+.1f})")
         print(f"  {PARAMETER_LABELS[name]:<4} " + "   ".join(cells))
 
 

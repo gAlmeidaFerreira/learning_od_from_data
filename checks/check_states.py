@@ -24,12 +24,14 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from checks.common import (
+    BAND_SDS,
     CHECK_RESULTS_DIR,
     INFERENCE_CONFIG_PATH,
     REPO_ROOT,
     describe_dataset,
     load_base_config,
     per_agent_pf_loglik_function,
+    state_summary,
 )
 from checks.plotting import EXACT_STYLE, dataset_title, save_figure, style_axes
 from src import kalman, simulate
@@ -40,7 +42,6 @@ from src.states import OpinionAccumulator, estimate_hidden_opinions
 OUTPUT_DIR = CHECK_RESULTS_DIR / "check_states"
 INPUT_MODE = "filtered_var"
 SHOWN_AGENT = 3                      # also shown in notebook 02
-BAND_SDS = 2.0
 AGREEMENT_TOLERANCE = 1e-10          # (a): max |difference| allowed between the two estimates
 
 
@@ -50,9 +51,11 @@ def run_chain(task: tuple[str, Config, dict, InferenceConfig, np.random.SeedSequ
     y, W = dataset["y"], dataset["W"]
     pseudo_marginal = {}
     if name == "exact":
-        def loglik_fn(params, noise):
+        def exact_loglik(params, noise):
             return kalman.per_agent_kalman_loglik(y, W, params, config.simulation, return_filtered=True,
                                                   input_mode=INPUT_MODE)
+
+        loglik_fn = exact_loglik
     else:
         loglik_fn, draw_noise = per_agent_pf_loglik_function(config, dataset, inference_config, return_filtered=True)
         pseudo_marginal = {"draw_noise": draw_noise, "rho": inference_config.pmmh.rho}
@@ -80,18 +83,6 @@ def check_accumulator_agreement(config: Config, dataset: dict, chain: dict, burn
     print(f"    max |difference| in mean and variance = {max_difference:.2e} (tolerance {AGREEMENT_TOLERANCE:g}) — "
           + ("agree" if max_difference <= AGREEMENT_TOLERANCE else "DISAGREE"))
     return max_difference
-
-
-def state_summary(accumulator: OpinionAccumulator, true_opinions: np.ndarray) -> dict:
-    """RMSE against the true x, coverage of ±BAND_SDS sd, and the parameter share of the variance."""
-    mean, var = accumulator.result()
-    state_var = accumulator.sum_var / accumulator.count       # average filtered variance
-    return {
-        "rmse": float(np.sqrt(np.mean((mean - true_opinions) ** 2))),
-        "coverage": float(np.mean(np.abs(true_opinions - mean) <= BAND_SDS * np.sqrt(var))),
-        "parameter_share": float(1.0 - state_var.sum() / var.sum()),
-        "median_sd": float(np.median(np.sqrt(var))),
-    }
 
 
 def plot_agent(path, config: Config, dataset: dict, accumulator: OpinionAccumulator, agent: int):

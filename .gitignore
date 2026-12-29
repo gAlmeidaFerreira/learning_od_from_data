@@ -27,6 +27,7 @@ htmlcov/
 
 # Outputs
 results/
+*.log
 
 # Claude Code
 CLAUDE.md
