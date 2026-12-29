@@ -274,13 +274,14 @@ The repository starts small and grows one verified step at a time.
 | --- | --- | --- |
 | `configs/degroot_base.yaml` | Parameter values for one run | Filled |
 | `configs/inference_base.yaml` | Priors, MCMC and PMMH settings for parameter inference | Filled |
+| `configs/coverage_study.yaml` | Design of the coverage study: number of datasets per method, chain starts, interval levels, convergence thresholds | Implemented |
 | `src/config.py` | Loads YAML into strict dataclasses | Implemented |
 | `src/model.py` | Network, dynamics and expression layers | DeGroot implemented |
 | `src/observation.py` | Observation layer: simulation of $Y$, its likelihood, and expression estimates from $(x, Y)$ shared by the filters | Continuous observation implemented |
 | `src/neighbour_inputs.py` | Neighbour-input modes of the per-agent filters (`observed`, `filtered`, `filtered_var`) | Implemented |
 | `src/simulate.py` | Ground truth $x$, $s$, $Y$ and posting mask $P$ | Implemented (Gaussian x0, save/load) |
 | `src/kalman.py` | Exact Kalman log-likelihood (linear-Gaussian reference) | Joint and per-agent Kalman log-likelihood; per-agent with observed / filtered / filtered_var neighbour inputs |
-| `src/inference.py` | Pseudo-marginal MH: exact MH on Kalman likelihoods, correlated PMMH on the particle filter | Implemented |
+| `src/inference.py` | Pseudo-marginal MH: exact MH on Kalman likelihoods, correlated PMMH on the particle filter; samples $(\log\sigma_p, \log\sigma_e)$ or, with the `noise_split` option, $(\log\tau^2, \mathrm{logit}\,f)$ | Implemented |
 | `src/particle_filter.py` | Log-likelihood estimator | Joint and per-agent filters (continuous observation); per-agent with observed / filtered / filtered_var neighbour inputs, returning filtered means and variances; noise-driven per-agent filter with sorted resampling (for correlated PMMH) |
 | `src/states.py` | Hidden opinions with parameter uncertainty: `mixture_moments`, `OpinionAccumulator` (used inside PMMH), `estimate_hidden_opinions` (re-run a filter at stored draws) | Implemented |
 | `checks/check_joint_filter.py` | Joint particle filter vs. joint Kalman filter | PF vs Kalman comparison |
@@ -291,6 +292,8 @@ The repository starts small and grows one verified step at a time.
 | `checks/check_correlated_pf.py` | Unbiasedness, smoothness and correlation payoff of the noise-driven filter | Implemented |
 | `checks/check_pmmh.py` | Posteriors of $(\lambda, \sigma_p, \sigma_e)$: exact MH on joint and per-agent Kalman vs. correlated and standard PMMH | Implemented |
 | `checks/check_states.py` | Hidden opinions with parameter uncertainty: accumulator vs. re-run filter (exact MH), RMSE and $\pm 2$ sd coverage under correlated PMMH | Implemented |
+| `checks/check_coverage.py` | Coverage study over repeated datasets (1.3): per-agent Kalman, joint Kalman and correlated PMMH posteriors of $\lambda$, $\sigma_p$, $\sigma_e$, $\tau^2$ and $f$; resumable, one file per chain | Implemented |
+| `checks/check_parameterization.py` | `natural` vs. `noise_split` sampler coordinates: same posterior, ESS and ESS per minute of $\lambda$, $\sigma_p$, $\sigma_e$, $\tau^2$ and $f$ | Implemented |
 | `notebooks/01_sanity_checks.ipynb` | Sanity checks of the model layer (classical limit, noise, reproducibility) | DeGroot, simulator and Kalman checks passing |
 | `notebooks/02_simulate_and_filter.ipynb` | Narrative of the method so far: data-generating process, filtering, likelihood landscape, plug-in bias, posterior inference | Filled |
 | `src/baselines/kolic_benchmark.py` | Runs the public code of Kolic et al. (likelihood-based inference B1, ensemble Kalman filter B2) on their benchmark and loads their outputs | Planned |

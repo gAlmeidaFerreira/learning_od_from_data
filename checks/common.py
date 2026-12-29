@@ -1,22 +1,34 @@
-# Helpers shared by the check scripts: paths, base config, output folders, λ profiles and the
-# PMMH likelihood of the noise-driven per-agent particle filter.
+# Helpers shared by the check scripts: paths, base config, output folders, parameter labels, λ profiles,
+# the PMMH likelihood of the noise-driven per-agent particle filter, and summaries of posterior fits
+# (Monte Carlo z of two posterior means, hidden-opinion RMSE and coverage).
 # Figure helpers are in checks/plotting.py.
 
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from typing import Literal, overload
 
 import numpy as np
 
 from src.config import Config, ModelParams, load_config
-from src.inference import InferenceConfig
-from src.particle_filter import draw_per_agent_noise, per_agent_pf_loglik_given_noise
+from src.inference import InferenceConfig, effective_sample_size, split_rhat
+from src.particle_filter import PerAgentNoise, draw_per_agent_noise, per_agent_pf_loglik_given_noise
+from src.states import OpinionAccumulator
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BASE_CONFIG_PATH = REPO_ROOT / "configs" / "degroot_base.yaml"
 INFERENCE_CONFIG_PATH = REPO_ROOT / "configs" / "inference_base.yaml"
 CHECK_RESULTS_DIR = REPO_ROOT / "results" / "checks"   # each check writes to CHECK_RESULTS_DIR / <name>
 PROFILE_WIDTH_DROP = 2.0             # profile width = range of λ within this many log-units of the maximum
+BAND_SDS = 2.0                       # half-width, in sd, of the bands around estimated hidden opinions
+PARAMETER_SYMBOLS = {"self_weight": r"\lambda", "process_noise_sd": r"\sigma_p", "expression_noise_sd": r"\sigma_e"}
+PARAMETER_LABELS = {"self_weight": "λ", "process_noise_sd": "σ_p", "expression_noise_sd": "σ_e"}
+ACCEPTANCE_RANGE = (0.15, 0.50)       # acceptance rates outside it suggest a badly scaled proposal
+INTERVAL_LEVEL = 0.95                # level of the credible intervals in tables, figures and summaries
+# The parameters plus the total noise τ² = σ_p² + σ_e² and the expression share f = σ_e²/τ²
+QUANTITY_LABELS = {**PARAMETER_LABELS, "total_noise_var": "τ²", "expression_share": "f"}
+QUANTITY_SYMBOLS = {**PARAMETER_SYMBOLS, "total_noise_var": r"\tau^2", "expression_share": "f"}
+QUANTITY_NAMES = tuple(QUANTITY_LABELS)
 
 
 def load_base_config() -> Config:
@@ -33,6 +45,21 @@ def describe_dataset(config: Config) -> str:
 def with_model_params(config: Config, **changes: float) -> Config:
     """Copy of config with some model parameters changed, e.g. with_model_params(config, measurement_noise_sd=0.2)."""
     return replace(config, model=replace(config.model, **changes))
+
+
+DrawNoise = Callable[[np.random.Generator], PerAgentNoise]
+
+
+@overload
+def per_agent_pf_loglik_function(
+    config: Config, dataset: dict, inference_config: InferenceConfig, return_filtered: Literal[False] = False
+) -> tuple[Callable[[ModelParams, PerAgentNoise], float], DrawNoise]: ...
+
+
+@overload
+def per_agent_pf_loglik_function(
+    config: Config, dataset: dict, inference_config: InferenceConfig, return_filtered: Literal[True]
+) -> tuple[Callable[[ModelParams, PerAgentNoise], tuple[float, dict]], DrawNoise]: ...
 
 
 def per_agent_pf_loglik_function(
@@ -54,6 +81,57 @@ def per_agent_pf_loglik_function(
         return draw_per_agent_noise(n_steps, inference_config.pmmh.n_particles, n_agents, rng)
 
     return loglik_fn, draw_noise
+
+
+def derived_quantities(params: np.ndarray) -> np.ndarray:
+    """(..., 5) array of QUANTITY_NAMES from a (..., 3) array of (λ, σ_p, σ_e)."""
+    process_var, expression_var = params[..., 1] ** 2, params[..., 2] ** 2
+    total_noise_var = process_var + expression_var
+    return np.concatenate(
+        [params, np.stack([total_noise_var, expression_var / total_noise_var], axis=-1)], axis=-1)
+
+
+def summarise_posterior(chain_params: list[np.ndarray]) -> dict[str, dict]:
+    """Per quantity: mean, sd and 95% interval of the pooled chains, ESS summed over chains, split R-hat.
+
+    chain_params holds one (n_draws, 3) array of (λ, σ_p, σ_e) per chain, after burn-in.
+    """
+    chain_draws = [derived_quantities(params) for params in chain_params]
+    pooled_draws = np.concatenate(chain_draws)
+    summary = {}
+    for column, name in enumerate(QUANTITY_NAMES):
+        draws = pooled_draws[:, column]
+        low, high = np.quantile(draws, [(1 - INTERVAL_LEVEL) / 2, (1 + INTERVAL_LEVEL) / 2])
+        summary[name] = {
+            "mean": draws.mean(), "sd": draws.std(ddof=1), "low": low, "high": high,
+            "ess": sum(effective_sample_size(chain[:, column]) for chain in chain_draws),
+            "rhat": split_rhat([chain[:, column] for chain in chain_draws]),
+        }
+    return summary
+
+
+def acceptance_warning(acceptance: float) -> str:
+    """" (!)" if a post-burn-in acceptance rate is outside ACCEPTANCE_RANGE, else ""; a warning only."""
+    low, high = ACCEPTANCE_RANGE
+    return "" if low <= acceptance <= high else " (!)"
+
+
+def monte_carlo_z(row: dict, reference_row: dict) -> float:
+    """Difference of two posterior means / its Monte Carlo s.e.; each row has "mean", "sd" and "ess"."""
+    monte_carlo_se = np.hypot(reference_row["sd"] / np.sqrt(reference_row["ess"]), row["sd"] / np.sqrt(row["ess"]))
+    return (row["mean"] - reference_row["mean"]) / monte_carlo_se
+
+
+def state_summary(accumulator: OpinionAccumulator, true_opinions: np.ndarray) -> dict:
+    """RMSE against the true x, coverage of ±BAND_SDS sd, and the parameter share of the variance."""
+    mean, var = accumulator.result()
+    state_var = accumulator.sum_var / accumulator.count       # average filtered variance
+    return {
+        "rmse": float(np.sqrt(np.mean((mean - true_opinions) ** 2))),
+        "coverage": float(np.mean(np.abs(true_opinions - mean) <= BAND_SDS * np.sqrt(var))),
+        "parameter_share": float(1.0 - state_var.sum() / var.sum()),
+        "median_sd": float(np.median(np.sqrt(var))),
+    }
 
 
 def self_weight_profile(

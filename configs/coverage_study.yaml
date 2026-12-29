@@ -1,0 +1,20 @@
+# Design of the coverage study (plan 1.3): repeated datasets on the baseline network, each fitted by up to
+# four methods. True parameters and network: degroot_base.yaml; priors, MCMC and PMMH: inference_base.yaml.
+
+study_seed: 11                  # dataset k uses child k of this seed; the network comes from the base config's seed
+
+n_datasets: 50                  # datasets fitted by exact MH on the per-agent Kalman likelihood (kalman_fv, kalman_f)
+n_joint: 20                     # datasets 0..n_joint-1 also fitted by exact MH on the joint Kalman likelihood
+n_pmmh: 10                      # datasets 0..n_pmmh-1 also fitted by correlated PMMH (at most n_joint)
+
+chains_per_fit: 2               # chains for kalman_fv, kalman_f and pmmh; joint always uses one
+starts:                         # chain c starts at starts[c] (natural scale), never at the true values
+  - {self_weight: 0.5, process_noise_sd: 0.1, expression_noise_sd: 0.1}
+  - {self_weight: 0.2, process_noise_sd: 0.03, expression_noise_sd: 0.15}
+
+parameterization: noise_split   # sampler coordinates: natural (log σ_p, log σ_e) or noise_split (log τ², logit f)
+mcmc_overrides: {}              # optional, per method, over inference_base's mcmc; e.g. joint: {n_iterations: 30000}
+
+levels: [0.5, 0.8, 0.95]        # nominal levels of the central credible intervals
+min_ess: 200                    # a fit is flagged if any quantity's ESS (summed over chains) is below this
+max_rhat: 1.05                  # a fit is flagged if any quantity's split R-hat is above this
