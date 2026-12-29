@@ -7,8 +7,8 @@ Nov 8, 2026 · @Guilherme
 The project builds a hidden-state algorithm that learns opinion dynamics from limited, noisy data: latent opinions evolve on a network, people only see each other's expressions, and researchers only see noisy labels of those expressions. Parameters are inferred with a particle-filter likelihood, with the hidden trajectories integrated out.
 
 - **Current phase:** Phase 1, scalar hidden opinions on simulated data.
-- **Next action:** coverage study over repeated datasets to test whether process noise $\sigma_p$ and expression noise $\sigma_e$ are separated correctly (see 1.3), and to choose the default input mode.
-- **Repository:** config loader, DeGroot model, simulator, joint and per-agent Kalman and particle filters, correlated PMMH, hidden-opinion estimates with parameter uncertainty, and check scripts in place.
+- **Next action:** decide how to handle the bias of the per-agent filter found by the coverage study (see the 2026-12-29 result in 1.3) before moving to FJ.
+- **Repository:** config loader, DeGroot model, simulator, joint and per-agent Kalman and particle filters, correlated PMMH with two sets of sampler coordinates, hidden-opinion estimates with parameter uncertainty, coverage study, and check scripts in place.
 - **Thesis contributions** (as stated to the supervisor, 2026-11-18):
     1. Inference under noisy dynamics: random shocks to opinions that the network does not explain (news, outside events), and an estimated noise between what people think and the score that measures it.
     2. Model selection (headline): which of DeGroot, FJ and bounded confidence the data follow more closely, with uncertainty on the choice (see 1.7).
@@ -54,6 +54,7 @@ $$
 
   (state plus parameter uncertainty), where $m_t^{(k)}$, $P_t^{(k)}$ are the filtered mean and variance at $\theta^{(k)}$. Two routes share one function in `src/states.py`: (a) accumulated during PMMH, at no extra cost, as running sums of $m$, $m^2$ and $P$ after burn-in, kept with the current state exactly like its likelihood estimate (replaced only on acceptance, counted again on rejection); (b) re-run any filter at a set of draws (`estimate_hidden_opinions`), for checks and later for smoothing. The per-agent filters (Kalman and particle) return `filtered_mean` and `filtered_var` in every input mode, so they are interchangeable. Result (2026-11-23, `check_states.py`, notebook data): correlated PMMH gives RMSE $0.053$ against the true $x$, 96.7% of true opinions inside $\pm 2$ sd, and parameter uncertainty 2.6% of the variance (1.3% under exact MH). The estimate is filtered ($Y_{1:t}$) while $\theta^{(k)}$ uses all of $Y_{1:T}$; a smoother would give the consistent $p(x_t \mid Y_{1:T})$.
 - PMMH is only as exact as the likelihood it uses: run it on the per-agent filter only after the input bias is fixed.
+- Sampler tuning (2026-12-29). The first coverage run flagged 45 of 120 fits for low ESS, although the chains agreed in all but one fit. Two causes: the proposal covariance was estimated from all burn-in draws, including the trip from the starting point, so steps were too large (acceptance about 8%); and the posterior follows the curved ridge $\sigma_p^2+\sigma_e^2\approx\tau^2$. Fixes: adapt on the recent half of the burn-in draws, and sample $(\mathrm{logit}\,\lambda, \log\tau^2, \mathrm{logit}\,f)$ (`noise_split`), with the priors unchanged on $(\lambda,\sigma_p,\sigma_e)$. On six datasets the median lowest ESS per fit rose from 217 to 1,191 and acceptance from 8% to 30%.
 - In an agent's own emission, expression and measurement noise integrate out in closed form, with total variance $\sigma_e^2 + \sigma_m^2$.
 - Neighbours' expressions are hidden inputs: (a) per-agent filter with plug-in inputs from $Y$, fast but biased; (b) joint filter over all agents on a small network, exact reference.
 - Finding (2026-11-10): with raw $Y$ as inputs, the per-agent filter overestimates $\lambda$ through attenuation, and grows more confident as it gets more wrong. Mean $\hat\lambda$ over 20 datasets (true $0.3$): $0.32, 0.40, 0.57, 0.76$ for $\sigma_m = 0.02, 0.05, 0.1, 0.2$, while the joint Kalman estimate stays near $0.3$. At the baseline $\sigma_m = 0.1$ the plug-in profile puts the truth more than 60 log-likelihood units below its peak.
@@ -82,7 +83,24 @@ $$
 
 - [x] Correctness: particle-filter log-likelihood matches the joint Kalman filter (linear model, continuous $Y$)
 - [x] PMMH vs. Kalman-MCMC reference posterior (linear model): correlated PMMH ($N = 100$, $\rho = 0.99$) reproduces exact MH on the same per-agent likelihood (`check_pmmh.py`, means within 0.7 Monte Carlo s.e.)
-- [ ] Coverage study, separating process noise from expression noise. Motivation (notebook 02, one dataset): the per-agent posteriors get the total noise $\tau^2 = \sigma_p^2 + \sigma_e^2$ right ($0.0049$ vs. $0.0047$ exact, truth $0.005$) but split it wrongly ($\sigma_p \approx 0.06$, $\sigma_e \approx 0.035$–$0.04$ vs. exact $0.045$, $0.052$; truth $0.05$ each). Design: 50 datasets on the baseline network ($\sigma_m = 0.1$ fixed); exact MH on the per-agent Kalman likelihood with `filtered` and `filtered_var` inputs for all 50, and on the joint Kalman likelihood for a subset of about 20 (cost); for $\lambda$, $\sigma_p$, $\sigma_e$, $\tau^2$ and the share $f = \sigma_e^2/\tau^2$, report the share of datasets whose 95% interval covers the truth and the mean bias. Expected: $\tau^2$ well covered, $f$ biased in the per-agent model. Outcome decides the default input mode and whether block filters are needed to separate $\sigma_p$ from $\sigma_e$
+- [x] Coverage study, separating process noise from expression noise (Kalman likelihoods; the PMMH arm is not run). Motivation (notebook 02, one dataset): the per-agent posteriors get the total noise $\tau^2 = \sigma_p^2 + \sigma_e^2$ right ($0.0049$ vs. $0.0047$ exact, truth $0.005$) but split it wrongly ($\sigma_p \approx 0.06$, $\sigma_e \approx 0.035$–$0.04$ vs. exact $0.045$, $0.052$; truth $0.05$ each). Design: 50 datasets on the baseline network ($\sigma_m = 0.1$ fixed); exact MH on the per-agent Kalman likelihood with `filtered` and `filtered_var` inputs for all 50, and on the joint Kalman likelihood for a subset of about 20 (cost); for $\lambda$, $\sigma_p$, $\sigma_e$, $\tau^2$ and the share $f = \sigma_e^2/\tau^2$, report the share of datasets whose 95% interval covers the truth and the mean bias. Expected: $\tau^2$ well covered, $f$ biased in the per-agent model. Outcome decides the default input mode and whether block filters are needed to separate $\sigma_p$ from $\sigma_e$
+    - Result (2026-12-29; 50 datasets per-agent, 20 joint; `noise_split`; all 120 fits converged, lowest ESS 286, highest R-hat 1.008). Mean of the posterior means and number of 95% intervals containing the truth:
+
+      | Quantity (truth) | Joint Kalman | Per-agent, `filtered_var` | Per-agent, `filtered` |
+      | --- | --- | --- | --- |
+      | $\lambda$ ($0.30$) | $0.293$, 20/20 | $0.252$, 41/50 | $0.253$, 41/50 |
+      | $\sigma_p$ ($0.050$) | $0.049$, 19/20 | $0.064$, 23/50 | $0.068$, 12/50 |
+      | $\sigma_e$ ($0.050$) | $0.049$, 20/20 | $0.032$, 35/50 | $0.032$, 37/50 |
+      | $\tau^2$ ($0.0050$) | $0.0051$, 15/20 | $0.0053$, 40/50 | $0.0059$, 12/50 |
+      | $f$ ($0.50$) | $0.50$, 20/20 | $0.23$, 25/50 | $0.21$, 21/50 |
+      | Hidden opinions: RMSE, inside $\pm2$ sd | $0.051$, 95% | $0.053$, 97% | $0.053$, 97% |
+
+    - The data do separate the two noises: the exact joint model recovers $f$ without detectable bias. The per-agent approximation loses this information. On the 20 shared datasets its $f$ is below the joint one every time (by $0.27$ on average with `filtered_var`), and its $\lambda$ is about $0.05$ lower.
+    - Even the total noise is not calibrated in the per-agent model: bias $+6\%$ and 80% coverage with `filtered_var`.
+    - Default input mode: `filtered_var`, clearly better for $\tau^2$ and $\sigma_p$ and close to `filtered` elsewhere.
+    - Hidden opinions are barely affected: the approximation damages the parameters, not the states.
+    - The joint model's 15/20 for $\tau^2$ looks like chance: a separate check of the exact likelihood on 300 new datasets (normal approximation at the true parameters, not a full posterior, script not in the repository) gave 97% coverage.
+    - PMMH at full length on dataset 0 only ($N=100$, $\rho=0.99$, `filtered_var`): close to exact MH on the same likelihood ($|z|<2$ for four of five quantities; $\lambda$ at $z=2.8$, a difference of $0.004$). ESS was below 200 for $\sigma_p$, $\sigma_e$ and $f$, and only 8 and 14 for the log-likelihood trace, so the filter's random numbers refresh too slowly. A lower $\rho$ is untested. PMMH targets the same biased posterior as `filtered_var`.
 - [x] Hidden-opinion estimates (`check_states.py`): the accumulator during exact MH agrees exactly with re-running the per-agent Kalman filter at the chain's draws; correlated PMMH gives RMSE $0.053$ and 96.7% coverage of the $\pm 2$ sd bands
 - [ ] Parameter recovery vs. number of steps $T$, number of agents $n$ and noise level: bias, interval coverage, smallest usable $T$
 - [ ] Cost of approximations: discrete observation and plug-in inputs, version (a) vs. (b). Raw and corrected plug-in inputs measured with other parameters at truth (see Findings in 1.2); still to measure under joint estimation with PMMH and for the discrete observation
@@ -324,6 +342,8 @@ Decisions are logged newest first; add a row whenever the plan changes.
 
 | Date | Decision |
 | --- | --- |
+| 2026-12-29 | Coverage study done with Kalman likelihoods: the exact joint model recovers all parameters including the noise split; the per-agent filter does not (mean $f$ $0.23$ vs. $0.50$, $\lambda$ about $0.05$ low, 80% coverage of $\tau^2$), while hidden opinions stay accurate. `filtered_var` stays the default input mode. PMMH arm not run: it targets the same biased posterior |
+| 2026-12-29 | Sampler: proposal covariance adapted on the recent half of the burn-in draws, and `noise_split` coordinates $(\log\tau^2, \mathrm{logit}\,f)$ for the coverage study. Gibbs and HMC not adopted: with sampled paths Gibbs is expected to mix worse along the noise ridge, and HMC needs gradients that the particle filter does not give |
 | 2026-11-23 | Hidden opinions are reported with parameter uncertainty integrated out (law of total variance over posterior draws), accumulated during PMMH (current state's output, running sums after burn-in, $O(nT)$ memory) or by re-running a filter at stored draws (`src/states.py`); the per-agent particle filter returns filtered variances in every input mode, so it is interchangeable with the per-agent Kalman filter. Implemented and checked: RMSE 0.053, 96.7% coverage under correlated PMMH |
 | 2026-11-18 | Validation and baselines aligned with the revised proposal (§4.4–4.5): three external baselines, B1 likelihood-based inference and B2 ensemble Kalman filter run with Kolic et al.'s code on their benchmark and compared on state error only, B3 neural posterior estimation compared on parameter bias, coverage and model choice; oracle and labels-as-opinions kept as internal references; whole-path MAP and an EnKF on my own model dropped (optional only); simulation-based calibration and misspecified-measurement-layer test added to 1.3 |
 | 2026-11-18 | B5 (now B3) uses a graph-neural-network summary of the label matrix (Dyer et al. 2022) instead of hand-picked summaries, which stay as an ablation; cited as NPE (Papamakarios & Murray 2016) applied to ABMs (Dyer et al. 2024) |
@@ -352,9 +372,11 @@ Decisions are logged newest first; add a row whenever the plan changes.
 
 Open questions:
 
-- [ ] Why does `filtered_var` become biased low and too narrow at $\sigma_m = 0.2$, and does joint estimation of $\sigma_p$, $\sigma_e$ change the picture?
-- [ ] Which input mode (`filtered` or `filtered_var`) gives correct posterior coverage?
-- [ ] Can the per-agent filter separate process noise from expression noise, or does it only identify their sum? Hypothesis: with $\lambda = 0.3$ an agent's own process noise fades quickly, so within one agent's series both noises look nearly white; the network propagation that separates them is mostly lost when neighbours' states are replaced by point estimates
+- [ ] Why does `filtered_var` become biased low and too narrow at $\sigma_m = 0.2$? (At the baseline $\sigma_m = 0.1$, joint estimation of $\sigma_p$, $\sigma_e$ also gives a low $\lambda$, about $0.25$ vs. $0.30$; not studied at $0.2$)
+- [x] Which input mode (`filtered` or `filtered_var`) gives correct posterior coverage? Neither; `filtered_var` is closer and stays the default (coverage study, 2026-12-29)
+- [x] Can the per-agent filter separate process noise from expression noise, or does it only identify their sum? It cannot: the mean estimated $f$ is $0.23$ vs. a true $0.50$, while the joint filter recovers it, so the information is in the data and is lost by the approximation. The sum is approximately right ($+6\%$) but its intervals are too narrow
+- [ ] How should the per-agent bias in $\lambda$, $\sigma_p$ and $\sigma_e$ be handled before FJ and bounded confidence?
+- [ ] Which $\rho$ (and $N$) lets the log-likelihood trace of correlated PMMH mix well?
 - [ ] Can $\sigma_e$ and $\sigma_m$ be recovered jointly, or must $\sigma_m$ stay fixed?
 - [ ] Are filtered hidden-opinion estimates enough, or is a smoother (RTS for Kalman, backward simulation for the particle filter) needed for $p(x_t \mid Y_{1:T})$?
 - [ ] Time step size for real data
