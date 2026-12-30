@@ -106,6 +106,23 @@ $$
 - [ ] Cost of approximations: discrete observation and plug-in inputs, version (a) vs. (b). Raw and corrected plug-in inputs measured with other parameters at truth (see Findings in 1.2); still to measure under joint estimation with PMMH and for the discrete observation
 - [ ] Identifiability: $\sigma_e$ vs. influence parameters; multimodal posteriors under bounded confidence
 - [ ] Robustness to a misspecified network: simulate on the true $W$, fit with a perturbed one (a fraction of edges rewired or missing); measure how the estimates of $\lambda$, $\sigma_p$ and $\sigma_e$ degrade as the perturbation grows
+- [ ] Classifier error given vs. estimated. Setting: the one-layer model under discussion (2026-12-30), in which the hidden state $x$ is the opinion expressed in the text, neighbours react to $x$, and the score is $Y = x + e$ with $e \sim \mathcal N(0, \sigma_o^2)$. Question: what does measuring the classifier error independently (hand labels) and giving it to the model gain over estimating it with the other parameters, in opinion accuracy and in computing cost?
+    - Arms: (a) $\sigma_o$ fixed at its true value; (b) $\sigma_o$ estimated with a weak prior; (c) $\sigma_o$ fixed at a value measured on $K$ simulated hand labels, so it carries sampling error of about $1/\sqrt{2K}$ (5% at $K = 200$); (d) $\sigma_o$ estimated with an informative prior from the same $K$ labels; (e) $\sigma_o$ fixed at a wrong value ($\pm 25\%$).
+    - Factors: $T \in \{20, 100\}$, $K \in \{50, 200, 1000\}$, exact joint and per-agent filters.
+    - Precision: RMSE and $\pm 2$ sd coverage of the hidden opinions, with the RMSE of the raw scores as reference; bias, coverage and interval width of $\lambda$ and $\sigma_p$.
+    - Cost: time per likelihood evaluation, ESS per minute, time to reach a fixed ESS; the number of hand labels reported separately as the cost of arms (c) and (d).
+    - Pilot (2026-12-30; script not in the repository; $n = 50$, true $\lambda = 0.3$, $\sigma_p = 0.05$, $\sigma_o = 0.1$; maximum likelihood, 20 datasets per row; raw scores have RMSE $0.100$):
+
+      | $\sigma_o$ | Opinion RMSE, joint, $T=100$ | Inside 95% band | Opinion RMSE, joint, $T=20$ | $\hat\sigma_p$ joint / per-agent, $T=100$ |
+      | --- | --- | --- | --- | --- |
+      | Given, correct | $0.0493$ | 95% | $0.0519$ | $0.051$ / $0.057$ |
+      | Estimated | $0.0494$ | 95% | $0.0521$ | $0.051$ / $0.063$ |
+      | Given, 25% too low | $0.0622$ | 93% | $0.0639$ | $0.082$ / $0.081$ |
+      | Given, 25% too high | $0.0538$ | 81% | $0.0563$ | $0.030$ / $0.042$ |
+
+      Cost with exact MH (4 datasets, 5,000 iterations): the same time per run (54 s); given $\sigma_o$, ESS is about 1.4 times higher for $\lambda$ and 1.6 times for $\sigma_p$.
+    - Expected: little gain for the opinions from knowing $\sigma_o$, a larger gain for $\sigma_p$ (its spread across datasets falls from $0.0030$ to $0.0018$) and for the per-agent filter's bias, and a clear loss if the given value is wrong.
+    - Limits to report on real data: hand labels have their own disagreement, which inflates the measured error; a constant classifier bias cannot be seen by estimating $\sigma_o$, only by hand labels.
 - [ ] Robustness to a misspecified measurement layer: simulate with one $\sigma_m$ (and thresholds), fit with $\sigma_m$ fixed at a wrong value; measure the bias in $\lambda$, $\sigma_p$, $\sigma_e$
 - [ ] Simulation-based calibration of the whole pipeline (Talts et al. 2018): rank statistics of the true parameters within their posteriors over many prior draws
 - [ ] Cost of ignoring noise (contribution 4): the labels-as-opinions fit of 1.6 against PMMH, across noise levels
@@ -342,6 +359,7 @@ Decisions are logged newest first; add a row whenever the plan changes.
 
 | Date | Decision |
 | --- | --- |
+| 2026-12-30 | Added to 1.3: comparison of a classifier error $\sigma_o$ measured independently and given to the model with one estimated by the algorithm, on opinion accuracy, parameter precision and computing cost, in the one-layer model under discussion. Pilot: almost no difference for the opinions when the given value is correct, clear loss when it is 25% wrong |
 | 2026-12-29 | Coverage study done with Kalman likelihoods: the exact joint model recovers all parameters including the noise split; the per-agent filter does not (mean $f$ $0.23$ vs. $0.50$, $\lambda$ about $0.05$ low, 80% coverage of $\tau^2$), while hidden opinions stay accurate. `filtered_var` stays the default input mode. PMMH arm not run: it targets the same biased posterior |
 | 2026-12-29 | Sampler: proposal covariance adapted on the recent half of the burn-in draws, and `noise_split` coordinates $(\log\tau^2, \mathrm{logit}\,f)$ for the coverage study. Gibbs and HMC not adopted: with sampled paths Gibbs is expected to mix worse along the noise ridge, and HMC needs gradients that the particle filter does not give |
 | 2026-11-23 | Hidden opinions are reported with parameter uncertainty integrated out (law of total variance over posterior draws), accumulated during PMMH (current state's output, running sums after burn-in, $O(nT)$ memory) or by re-running a filter at stored draws (`src/states.py`); the per-agent particle filter returns filtered variances in every input mode, so it is interchangeable with the per-agent Kalman filter. Implemented and checked: RMSE 0.053, 96.7% coverage under correlated PMMH |
