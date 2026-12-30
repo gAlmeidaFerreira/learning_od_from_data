@@ -5,7 +5,7 @@
 #   - correlated PMMH: the likelihood is a particle-filter estimate p̂(Y | ψ, u) driven by the
 #     random numbers u, which move with the parameters by a Crank–Nicolson step
 #     u' = ρ u + sqrt(1 − ρ²) ε (ρ = 0 is standard PMMH, a fresh u at every iteration).
-# The chain runs on an unconstrained θ with a Gaussian random walk: (logit λ, log σ_p, log σ_e), or
+# The chain runs on an unconstrained θ with a Gaussian random walk: (logit λ, log σ_p, log σ_o), or
 # (logit λ, log τ², logit f) with the "noise_split" parameterization (see Parameter transform below).
 
 import time
@@ -22,7 +22,7 @@ from src.neighbour_inputs import INPUT_MODES, InputMode
 from src.particle_filter import crank_nicolson
 from src.states import OpinionAccumulator
 
-PARAMETER_NAMES = ("self_weight", "process_noise_sd", "expression_noise_sd")   # ψ = (λ, σ_p, σ_e)
+PARAMETER_NAMES = ("self_weight", "process_noise_sd", "score_noise_sd")   # ψ = (λ, σ_p, σ_o)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -54,7 +54,7 @@ class Priors:
 
     self_weight: Prior
     process_noise_sd: Prior
-    expression_noise_sd: Prior
+    score_noise_sd: Prior
 
 
 @dataclass(frozen=True)
@@ -131,11 +131,12 @@ def load_inference_config(path: str | Path) -> InferenceConfig:
 # ---------------------------------------------------------------------------------------------
 # Parameter transform and prior
 
-# θ is one of two unconstrained coordinate systems for ψ = (λ, σ_p, σ_e):
-#   "natural":     θ = (logit λ, log σ_p, log σ_e)
-#   "noise_split": θ = (logit λ, log τ², logit f), with τ² = σ_p² + σ_e² and f = σ_e² / τ²
-# The data fix the total noise τ² much better than its split f, so the posterior follows the curved ridge
-# σ_p² + σ_e² ≈ τ². In "noise_split" coordinates the ridge is a straight line along logit f.
+# θ is one of two unconstrained coordinate systems for ψ = (λ, σ_p, σ_o):
+#   "natural":     θ = (logit λ, log σ_p, log σ_o)
+#   "noise_split": θ = (logit λ, log τ², logit f), with τ² = σ_p² + σ_o² and f = σ_o² / τ²
+# Where the data fix the total noise τ² better than its split f, the posterior follows the curved ridge
+# σ_p² + σ_o² ≈ τ², which is a straight line along logit f in "noise_split" coordinates. Which one mixes
+# better on this model is measured in checks/check_parameterization.py.
 Parameterization = Literal["natural", "noise_split"]
 PARAMETERIZATIONS: tuple[Parameterization, ...] = ("natural", "noise_split")
 
@@ -154,39 +155,39 @@ def _sigmoid(value: float) -> float:
 
 
 def to_unconstrained(model_params: ModelParams, parameterization: Parameterization = "natural") -> np.ndarray:
-    """θ of the model parameters: (logit λ, log σ_p, log σ_e) or (logit λ, log τ², logit f)."""
+    """θ of the model parameters: (logit λ, log σ_p, log σ_o) or (logit λ, log τ², logit f)."""
     _require_known(parameterization)
-    process_noise_sd, expression_noise_sd = model_params.process_noise_sd, model_params.expression_noise_sd
+    process_noise_sd, score_noise_sd = model_params.process_noise_sd, model_params.score_noise_sd
     if parameterization == "natural":
-        noise_coordinates = [np.log(process_noise_sd), np.log(expression_noise_sd)]
+        noise_coordinates = [np.log(process_noise_sd), np.log(score_noise_sd)]
     else:
-        # logit f = log(σ_e² / σ_p²)
-        noise_coordinates = [np.log(process_noise_sd**2 + expression_noise_sd**2),
-                             2 * np.log(expression_noise_sd / process_noise_sd)]
+        # logit f = log(σ_o² / σ_p²)
+        noise_coordinates = [np.log(process_noise_sd**2 + score_noise_sd**2),
+                             2 * np.log(score_noise_sd / process_noise_sd)]
     return np.array([_logit(model_params.self_weight), *noise_coordinates])
 
 
 def from_unconstrained(
     theta: np.ndarray, model_params: ModelParams, parameterization: Parameterization = "natural"
 ) -> ModelParams:
-    """ModelParams with (λ, σ_p, σ_e) from θ; every other field (σ_m included) copied from model_params."""
+    """ModelParams with (λ, σ_p, σ_o) from θ; every other field copied from model_params."""
     _require_known(parameterization)
     if parameterization == "natural":
-        process_noise_sd, expression_noise_sd = np.exp(theta[1]), np.exp(theta[2])
+        process_noise_sd, score_noise_sd = np.exp(theta[1]), np.exp(theta[2])
     else:
         total_noise_var = np.exp(theta[1])
         process_noise_sd = np.sqrt(total_noise_var * _sigmoid(-theta[2]))       # 1 − f = sigmoid(−logit f)
-        expression_noise_sd = np.sqrt(total_noise_var * _sigmoid(theta[2]))
+        score_noise_sd = np.sqrt(total_noise_var * _sigmoid(theta[2]))
     return replace(model_params,
                    self_weight=float(_sigmoid(theta[0])),
                    process_noise_sd=float(process_noise_sd),
-                   expression_noise_sd=float(expression_noise_sd))
+                   score_noise_sd=float(score_noise_sd))
 
 
 def log_jacobian(theta: np.ndarray, parameterization: Parameterization = "natural") -> float:
-    """log |dψ/dθ|, with ψ = (λ, σ_p, σ_e) the original parameters.
+    """log |dψ/dθ|, with ψ = (λ, σ_p, σ_o) the original parameters.
 
-    "natural":     log λ(1 − λ) + log σ_p + log σ_e
+    "natural":     log λ(1 − λ) + log σ_p + log σ_o
     "noise_split": log λ(1 − λ) + log τ² + ½ log f(1 − f) − log 4
     Both are checked against finite differences in tests/test_inference.py.
     """
@@ -210,7 +211,7 @@ def _prior_logpdf(prior: Prior, value: float) -> float:
 
 
 def log_prior(model_params: ModelParams, priors: Priors) -> float:
-    """log p(ψ) on the original scale (λ, σ_p, σ_e); the parameters are a priori independent."""
+    """log p(ψ) on the original scale (λ, σ_p, σ_o); the parameters are a priori independent."""
     return sum(_prior_logpdf(getattr(priors, name), getattr(model_params, name)) for name in PARAMETER_NAMES)
 
 
@@ -233,16 +234,16 @@ def pseudo_marginal_mh(
     """Random-walk (pseudo-marginal) MH on the θ of the chosen parameterization.
 
     theta0 must be in that parameterization: to_unconstrained(start, parameterization). The priors are
-    on ψ = (λ, σ_p, σ_e) either way, so both target the same posterior and differ only in mixing.
+    on ψ = (λ, σ_p, σ_o) either way, so both target the same posterior and differ only in mixing.
 
     loglik_fn(params, u) returns log p(Y | params) (exact, u = None) or its estimate given the
     random numbers u. If draw_noise is None the likelihood is treated as exact; otherwise
     u starts at draw_noise(rng) and moves by u' = crank_nicolson(u, rho, rng) together with θ.
-    model_params supplies the fields that are not inferred (σ_m, dynamics, ...).
+    model_params supplies the fields that are not inferred (dynamics, observation).
     With an accumulator, loglik_fn must return (loglik, filtered), filtered a dict with
     "filtered_mean" and "filtered_var" (T, n); the current state's filtered output is added to the
     accumulator at every iteration after burn-in, giving the hidden opinions with ψ integrated out.
-    Returns {"theta", "params" (λ, σ_p, σ_e), "loglik", "proposed_loglik", "accepted",
+    Returns {"theta", "params" (λ, σ_p, σ_o), "loglik", "proposed_loglik", "accepted",
     "proposal_cov", "runtime_s", "parameterization"}; arrays have one row per iteration, burn-in included.
     """
     start_time = time.perf_counter()

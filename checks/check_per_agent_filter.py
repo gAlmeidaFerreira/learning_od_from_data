@@ -3,8 +3,19 @@
 # same per-agent model, so they must agree; the bias of that model is measured separately in
 # checks/check_plugin_bias.py.
 #
+# The likelihood ratio exp(PF − Kalman) is heavy-tailed, so its mean needs many particles and runs:
+# with 50 runs the check fails by chance even at N = 2000. With 300 runs its s.e. stays below 0.2.
+#
 # Run from the repository root:  python -m checks.check_per_agent_filter
 
+import os
+
+# One BLAS thread per process: the particle-filter runs are parallelised across processes instead.
+# Must be set before NumPy loads.
+for blas_thread_variable in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS"):
+    os.environ.setdefault(blas_thread_variable, "1")
+
+from concurrent.futures import ProcessPoolExecutor
 from itertools import combinations
 
 import numpy as np
@@ -17,23 +28,26 @@ from src.particle_filter import per_agent_pf_loglik
 
 OUTPUT_DIR = CHECK_RESULTS_DIR / "per_agent_filter"
 
-N_PARTICLES = 500
-N_REPLICATES = 50
-TINY_MEASUREMENT_NOISE_SD = 1e-6
+N_PARTICLES = 2000
+N_REPLICATES = 300
+TINY_SCORE_NOISE_SD = 1e-6
 
 
-def check_pf_against_kalman(config: Config, dataset: dict, input_mode: InputMode) -> dict:
+def pf_loglik(task: tuple[Config, dict, InputMode, int]) -> float:
+    """Per-agent PF log-likelihood for one seed."""
+    config, dataset, input_mode, seed = task
+    return per_agent_pf_loglik(dataset["y"], dataset["W"], config.model, config.simulation, N_PARTICLES,
+                               np.random.default_rng(seed), input_mode=input_mode)
+
+
+def check_pf_against_kalman(config: Config, dataset: dict, input_mode: InputMode, pool: ProcessPoolExecutor) -> dict:
     """Per-agent PF against the exact per-agent Kalman filter for one input mode."""
     y, W = dataset["y"], dataset["W"]
     kalman_value, kalman_filtered = kalman.per_agent_kalman_loglik(
         y, W, config.model, config.simulation, return_filtered=True, input_mode=input_mode
     )
-    differences = np.array([
-        per_agent_pf_loglik(y, W, config.model, config.simulation, N_PARTICLES, np.random.default_rng(seed),
-                            input_mode=input_mode)
-        - kalman_value
-        for seed in range(N_REPLICATES)
-    ])
+    tasks = [(config, dataset, input_mode, seed) for seed in range(N_REPLICATES)]
+    differences = np.array(list(pool.map(pf_loglik, tasks))) - kalman_value
     likelihood_ratios = np.exp(differences)
     mean_ratio = likelihood_ratios.mean()
     ratio_se = likelihood_ratios.std(ddof=1) / np.sqrt(N_REPLICATES)
@@ -63,9 +77,9 @@ def check_pf_against_kalman(config: Config, dataset: dict, input_mode: InputMode
             "max_mean_gap": max_mean_gap}
 
 
-def check_modes_agree_without_measurement_noise(config: Config) -> dict:
-    """With σ_m → 0, κ → 1 and ŝ → Y, so all three Kalman input modes give the same log-likelihood."""
-    tiny_noise_config = with_model_params(config, measurement_noise_sd=TINY_MEASUREMENT_NOISE_SD)
+def check_modes_agree_without_score_noise(config: Config) -> dict:
+    """With σ_o → 0 the filtered means m → Y and their variance P → 0, so all three Kalman input modes give the same log-likelihood."""
+    tiny_noise_config = with_model_params(config, score_noise_sd=TINY_SCORE_NOISE_SD)
     dataset = simulate.simulate(tiny_noise_config)
     logliks = {
         input_mode: kalman.per_agent_kalman_loglik(
@@ -73,7 +87,7 @@ def check_modes_agree_without_measurement_noise(config: Config) -> dict:
         )
         for input_mode in INPUT_MODES
     }
-    print(f"\nAll modes coincide when σ_m = {TINY_MEASUREMENT_NOISE_SD:g} (per-agent Kalman log-likelihood)")
+    print(f"\nAll modes coincide when σ_o = {TINY_SCORE_NOISE_SD:g} (per-agent Kalman log-likelihood)")
     for input_mode, value in logliks.items():
         print(f"    {input_mode:<13} {value:.10f}")
     gaps = {}
@@ -81,7 +95,7 @@ def check_modes_agree_without_measurement_noise(config: Config) -> dict:
         gap = abs(logliks[first_mode] - logliks[second_mode])
         gaps[first_mode, second_mode] = gap
         print(f"    |{first_mode} − {second_mode}| = {gap:.2e}")
-        assert gap < 1e-6, f"{first_mode} and {second_mode} differ by {gap:.2e} with σ_m = {TINY_MEASUREMENT_NOISE_SD:g}"
+        assert gap < 1e-6, f"{first_mode} and {second_mode} differ by {gap:.2e} with σ_o = {TINY_SCORE_NOISE_SD:g}"
     return gaps
 
 
@@ -90,11 +104,14 @@ def main() -> None:
     config = load_base_config()
     save_config(config, OUTPUT_DIR / "config.yaml")
 
-    dataset = simulate.simulate(config)
+    full_dataset = simulate.simulate(config)
+    dataset = {"y": full_dataset["y"], "W": full_dataset["W"]}      # only what the workers need
     print(describe_dataset(config))
 
-    results_by_mode = {input_mode: check_pf_against_kalman(config, dataset, input_mode) for input_mode in INPUT_MODES}
-    mode_gaps = check_modes_agree_without_measurement_noise(config)
+    with ProcessPoolExecutor() as pool:
+        results_by_mode = {input_mode: check_pf_against_kalman(config, dataset, input_mode, pool)
+                           for input_mode in INPUT_MODES}
+    mode_gaps = check_modes_agree_without_score_noise(config)
 
     print("\nSummary")
     print(f"  {'mode':<13} {'Kalman log-lik':>14} {'mean(exp d) ± s.e.':>20} {'sd(d)':>7} "
@@ -103,7 +120,7 @@ def main() -> None:
         print(f"  {input_mode:<13} {row['kalman_value']:>14.4f} {row['mean_ratio']:>11.4f} ± {row['ratio_se']:.4f} "
               f"{row['sd_d']:>7.3f} {row['max_mean_gap']:>12.4f} {row['min_ess_fraction']:>9.3f}")
     print("  PF vs Kalman (mean(exp d) within 3 s.e. + 0.02 of 1; filtered-mean gap < 0.03): passed for all modes")
-    print(f"  σ_m = {TINY_MEASUREMENT_NOISE_SD:g}: largest gap between modes = {max(mode_gaps.values()):.2e} < 1e-6  [passed]")
+    print(f"  σ_o = {TINY_SCORE_NOISE_SD:g}: largest gap between modes = {max(mode_gaps.values()):.2e} < 1e-6  [passed]")
 
 
 if __name__ == "__main__":

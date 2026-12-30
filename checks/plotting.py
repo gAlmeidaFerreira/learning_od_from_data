@@ -22,7 +22,7 @@ RELATIVE_PROFILE_LIMITS = (-60, 5)
 
 
 def dataset_title(config: Config, *extra: str) -> str:
-    """Title suffix such as "($n = 50$, $T = 100$, $\\sigma_m = 0.1$)", with extra items appended."""
+    """Title suffix such as "($n = 50$, $T = 100$, $\\sigma_o = 0.1$)", with extra items appended."""
     items = [rf"$n = {config.network.n_agents}$", rf"$T = {config.simulation.T}$", *extra]
     return "(" + ", ".join(items) + ")"
 
@@ -106,7 +106,7 @@ def plot_self_weight_profiles(
         ax.set_ylim(*RELATIVE_PROFILE_LIMITS)
         ylabel = r"relative log-likelihood $\ell(\lambda) - \max \ell$"
     else:
-        ylabel = r"$\log p(Y \mid \lambda, \sigma_p, \sigma_e)$"
+        ylabel = r"$\log p(Y \mid \lambda, \sigma_p, \sigma_o)$"
     style_axes(ax, r"$\lambda$", ylabel, title,
                legend_location="lower left" if relative else "best", legend_fontsize=legend_fontsize)
     return save_figure(fig, path)

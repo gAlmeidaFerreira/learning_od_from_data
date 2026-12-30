@@ -1,4 +1,4 @@
-# Network, opinion dynamics and expression layers. The observation layer is in src/observation.py.
+# Network and opinion dynamics. The observation layer is in src/observation.py.
 
 from collections.abc import Callable
 
@@ -30,16 +30,17 @@ def build_network(cfg: NetworkConfig, rng: np.random.Generator) -> tuple[nx.Grap
 
 def degroot_step(
     x_prev: np.ndarray,
-    s_prev: np.ndarray,
+    neighbour_x_prev: np.ndarray,
     W: np.ndarray,
     params: ModelParams,
     rng: np.random.Generator | None,
     *,
     standard_noise: np.ndarray | None = None,
 ) -> np.ndarray:
-    """One DeGroot update from neighbours' expressions.
+    """One DeGroot update: x_t = λ x_{t-1} + (1-λ) W x_{t-1} + ε_t,  ε_t ~ N(0, σ_p² I).
 
-    x_t = λ x_{t-1} + (1-λ) W s_{t-1} + ε_t,  ε_t ~ N(0, σ_p² I).
+    The neighbours' previous opinions are a separate argument because the per-agent filters pass
+    estimates for them; in the true model neighbour_x_prev is x_prev itself.
     Accepts shape (n,) or batched (N, n). If standard_noise (same shape as x_prev, standard
     normal) is given, ε_t = σ_p · standard_noise and rng is not used (may be None).
     """
@@ -50,7 +51,7 @@ def degroot_step(
         noise = rng.normal(0.0, params.process_noise_sd, size=x_prev.shape)
     else:
         raise ValueError("degroot_step needs rng or standard_noise")
-    return self_weight * x_prev + (1.0 - self_weight) * (s_prev @ W.T) + noise
+    return self_weight * x_prev + (1.0 - self_weight) * (neighbour_x_prev @ W.T) + noise
 
 
 DYNAMICS: dict[str, Callable[..., np.ndarray]] = {"degroot": degroot_step}
@@ -58,14 +59,14 @@ DYNAMICS: dict[str, Callable[..., np.ndarray]] = {"degroot": degroot_step}
 
 def step(
     x_prev: np.ndarray,
-    s_prev: np.ndarray,
+    neighbour_x_prev: np.ndarray,
     W: np.ndarray,
     params: ModelParams,
     rng: np.random.Generator | None,
     *,
     standard_noise: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Advance hidden opinions one step using the rule named by params.dynamics.
+    """Advance opinions one step using the rule named by params.dynamics.
 
     standard_noise: optional pre-drawn standard-normal process noise (see degroot_step).
     """
@@ -73,9 +74,4 @@ def step(
         update = DYNAMICS[params.dynamics]
     except KeyError:
         raise ValueError(f"Unsupported dynamics: {params.dynamics!r}") from None
-    return update(x_prev, s_prev, W, params, rng, standard_noise=standard_noise)
-
-
-def express(x: np.ndarray, params: ModelParams, rng: np.random.Generator) -> np.ndarray:
-    """Expressed signal s = x + ξ, ξ ~ N(0, σ_e² I)."""
-    return x + rng.normal(0.0, params.expression_noise_sd, size=x.shape)
+    return update(x_prev, neighbour_x_prev, W, params, rng, standard_noise=standard_noise)

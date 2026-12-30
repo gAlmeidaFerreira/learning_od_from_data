@@ -1,18 +1,19 @@
 # Coverage study over repeated datasets on the baseline network (plan 1.3): can the per-agent
-# likelihoods separate process noise σ_p from expression noise σ_e? (report only, no assertions)
+# likelihoods separate process noise σ_p from score noise σ_o? (report only, no assertions)
 #   kalman_fv  exact MH, per-agent Kalman, "filtered_var" inputs      all datasets
 #   kalman_f   exact MH, per-agent Kalman, "filtered" inputs          all datasets
 #   joint      exact MH, joint Kalman (exact model)                   first n_joint datasets
 #   pmmh       correlated PMMH, noise-driven per-agent PF             first n_pmmh datasets
 # pmmh targets the same posterior as the Kalman method with its input mode, so their difference
-# measures only the particle filter and the sampler. Besides λ, σ_p and σ_e the study follows the
-# total noise τ² = σ_p² + σ_e² and the expression share f = σ_e²/τ².
+# measures only the particle filter and the sampler; it is slow, so it runs only when asked for.
+# Besides λ, σ_p and σ_o the study follows the total noise τ² = σ_p² + σ_o² and the score-noise
+# share f = σ_o²/τ².
 #
 # Every chain is one task and one file in <output>/fits, and tasks whose file exists are skipped, so
 # an interrupted run resumes and the methods can be run separately. The summary reads all fits so far.
 #
 # Run from the repository root:
-#   python -m checks.check_coverage [--quick] [--workers 8] [--methods kalman_fv kalman_f joint pmmh]
+#   python -m checks.check_coverage [--quick] [--workers 8] [--methods kalman_fv kalman_f joint]
 
 import os
 
@@ -71,7 +72,7 @@ from src.neighbour_inputs import InputMode
 from src.states import OpinionAccumulator
 
 STUDY_CONFIG_PATH = REPO_ROOT / "configs" / "coverage_study.yaml"
-OUTPUT_DIR = CHECK_RESULTS_DIR / "coverage"
+OUTPUT_DIR = CHECK_RESULTS_DIR / "coverage_one_layer"   # fits of the expression-layer model are in "coverage"
 
 METHODS = {                          # the order also keys the chains' random streams: append, do not reorder
     "kalman_fv": "per-agent Kalman, filtered_var",
@@ -81,6 +82,7 @@ METHODS = {                          # the order also keys the chains' random st
 }
 KALMAN_INPUT_MODES: dict[str, InputMode] = {"kalman_fv": "filtered_var", "kalman_f": "filtered"}
 SLOWEST_FIRST = ("pmmh", "joint", "kalman_fv", "kalman_f")
+DEFAULT_METHODS = ("kalman_fv", "kalman_f", "joint")   # pmmh is slow and runs only when asked for
 METHOD_COLORS = {"kalman_fv": "#257de0", "kalman_f": "#00b894", "joint": "0.15", "pmmh": "#f47230"}
 METHOD_MARKERS = {"kalman_fv": "o", "kalman_f": "s", "joint": "D", "pmmh": "^"}
 FLAGGED_COLOR = "0.75"
@@ -113,10 +115,6 @@ class CoverageStudyConfig:
     def datasets_of(self, method: str) -> range:
         """Indices of the datasets fitted by method."""
         return range({"joint": self.n_joint, "pmmh": self.n_pmmh}.get(method, self.n_datasets))
-
-    def chains_of(self, method: str) -> range:
-        """Chain indices of one fit by method; the joint filter is slow and gets a single chain."""
-        return range(1 if method == "joint" else self.chains_per_fit)
 
     def mcmc_of(self, method: str, mcmc_config: MCMCConfig) -> MCMCConfig:
         """The inference config's MCMC settings with this method's overrides applied."""
@@ -184,7 +182,7 @@ def planned_chains(study: CoverageStudyConfig, fits_dir: Path,
     """All chains of the given methods, slowest methods first so that they do not finish last alone."""
     return [ChainTask(dataset_index, method, chain, fits_dir / f"dataset_{dataset_index:02d}_{method}_chain{chain}.npz")
             for method in SLOWEST_FIRST if method in methods
-            for dataset_index in study.datasets_of(method) for chain in study.chains_of(method)]
+            for dataset_index in study.datasets_of(method) for chain in range(study.chains_per_fit)]
 
 
 def filtered_loglik_function(method: str, config: Config, dataset: dict, inference_config: InferenceConfig):
@@ -195,13 +193,9 @@ def filtered_loglik_function(method: str, config: Config, dataset: dict, inferen
         loglik_fn, draw_noise = per_agent_pf_loglik_function(config, dataset, inference_config, return_filtered=True)
         return loglik_fn, {"draw_noise": draw_noise, "rho": inference_config.pmmh.rho}
     if method == "joint":
-        n_agents = y.shape[1]
-
         def joint_loglik(params, noise):
-            # The joint state is z = [x; s]: keep the means and the marginal variances of x.
             loglik, means, covs = kalman.kalman_loglik(y, W, params, config.simulation, return_filtered=True)
-            variances = np.diagonal(covs, axis1=1, axis2=2)
-            return loglik, {"filtered_mean": means[:, :n_agents], "filtered_var": variances[:, :n_agents]}
+            return loglik, {"filtered_mean": means, "filtered_var": np.diagonal(covs, axis1=1, axis2=2)}
 
         return joint_loglik, {}
 
@@ -255,12 +249,9 @@ def check_existing_fits(chain_tasks: list[ChainTask], inference_config: Inferenc
         if task.method in mismatches or not task.path.exists():
             continue
         with np.load(task.path) as saved:
-            # Fits saved before the parameterization was recorded all used "natural"; they do not
-            # record their chain length either, so that is compared only where it is known.
-            saved_settings = {"parameterization": "natural"} | {name: saved[name].item() for name in saved.files
-                                                                if saved[name].ndim == 0}
+            saved_settings = {name: saved[name].item() for name in saved.files if saved[name].ndim == 0}
         for name, current in fit_settings(task.method, inference_config, study).items():
-            if saved_settings.get(name, current) != current:
+            if saved_settings[name] != current:
                 mismatches[task.method] = f"{name} = {saved_settings[name]!r}, but the configs now give {current!r}"
                 break
     if mismatches:
@@ -344,7 +335,7 @@ def load_fits(chain_tasks: list[ChainTask], datasets: list[dict], true_values: d
     for method in METHODS:
         for dataset_index in study.datasets_of(method):
             chains = chains_by_fit.get((method, dataset_index), [])
-            if len(chains) == len(study.chains_of(method)):
+            if len(chains) == study.chains_per_fit:
                 fits.setdefault(method, {})[dataset_index] = summarise_fit(
                     chains, true_values, datasets[dataset_index]["x"], study)
             elif chains:
@@ -489,23 +480,23 @@ def plot_coverage(path: Path, summary: dict, levels: list[float]) -> Path:
 
 
 def plot_noise_split(path: Path, fits: dict, true_values: dict) -> Path:
-    """(3) Posterior means of σ_p against σ_e per method, with the truth and the curve of constant τ²."""
+    """(3) Posterior means of σ_p against σ_o per method, with the truth and the curve of constant τ²."""
     fig, axes = plt.subplots(1, len(fits), figsize=(4.0 * len(fits) + 0.8, 5.2), sharex=True, sharey=True, squeeze=False)
     angles = np.linspace(0, np.pi / 2, 200)
     radius = np.sqrt(true_values["total_noise_var"])
     for ax, (method, method_fits) in zip(axes[0], fits.items()):
-        means = np.array([[fit["quantities"][name]["mean"] for name in ("process_noise_sd", "expression_noise_sd")]
+        means = np.array([[fit["quantities"][name]["mean"] for name in ("process_noise_sd", "score_noise_sd")]
                           for fit in method_fits.values()])
         colors = [FLAGGED_COLOR if fit["flagged"] else METHOD_COLORS[method] for fit in method_fits.values()]
         ax.plot(radius * np.cos(angles), radius * np.sin(angles), **TRUE_VALUE_STYLE,
-                label=r"$\sigma_p^2 + \sigma_e^2 = \tau^2_{\mathrm{true}}$")
+                label=r"$\sigma_p^2 + \sigma_o^2 = \tau^2_{\mathrm{true}}$")
         ax.scatter(means[:, 0], means[:, 1], c=colors, marker=METHOD_MARKERS[method], s=26, zorder=3)
-        ax.plot(true_values["process_noise_sd"], true_values["expression_noise_sd"], marker="*", markersize=14,
+        ax.plot(true_values["process_noise_sd"], true_values["score_noise_sd"], marker="*", markersize=14,
                 color="gold", markeredgecolor="black", linestyle="none", zorder=4, label="true values")
         ax.set_aspect("equal")
-        style_axes(ax, r"posterior mean of $\sigma_p$", r"posterior mean of $\sigma_e$" if ax is axes[0, 0] else "",
+        style_axes(ax, r"posterior mean of $\sigma_p$", r"posterior mean of $\sigma_o$" if ax is axes[0, 0] else "",
                    METHODS[method], legend=ax is axes[0, 0], legend_fontsize=8, legend_location="lower left")
-    fig.suptitle("Split between process and expression noise, one point per dataset (grey: flagged)")
+    fig.suptitle("Split between process and score noise, one point per dataset (grey: flagged)")
     return save_figure(fig, path)
 
 
@@ -606,7 +597,8 @@ def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Coverage study over repeated datasets (plan 1.3).")
     parser.add_argument("--quick", action="store_true", help="small run to test the script, written to a quick/ subfolder")
     parser.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) // 2), help="parallel processes")
-    parser.add_argument("--methods", nargs="+", choices=list(METHODS), default=list(METHODS), help="methods to run now")
+    parser.add_argument("--methods", nargs="+", choices=list(METHODS), default=list(DEFAULT_METHODS),
+                        help="methods to run now (default: %(default)s)")
     return parser.parse_args()
 
 

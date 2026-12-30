@@ -1,4 +1,4 @@
-# Posterior of ψ = (λ, σ_p, σ_e) by exact MH on the Kalman likelihoods (references) and by
+# Posterior of ψ = (λ, σ_p, σ_o) by exact MH on the Kalman likelihoods (references) and by
 # pseudo-marginal MH on the per-agent particle filter (report only, no assertions yet).
 #   A  exact MH, joint Kalman likelihood (exact model)
 #   B  exact MH, per-agent Kalman, "filtered_var" inputs
@@ -6,7 +6,7 @@
 #   D  correlated PMMH, noise-driven per-agent PF, "filtered_var", N and ρ from the config
 #   E  standard PMMH, as D with ρ = 0 (shorter run)
 # D vs B is a sampler check (same likelihood up to particle noise); B, C vs A measure the cost of
-# the per-agent approximation with σ_p and σ_e estimated jointly. All chains start at the true ψ.
+# the per-agent approximation with σ_p and σ_o estimated jointly. All chains start at the true ψ.
 #
 # Run from the repository root:  python -m checks.check_pmmh
 
@@ -116,10 +116,10 @@ def print_chain_summaries(summaries: dict, true_values: dict) -> None:
                   f"{row['ess']:>7.0f} {row['ess_per_minute']:>8.1f}")
         print(f"  {chain:<5} acceptance {summary['acceptance']:.3f}, {summary['n_kept']} kept draws, "
               f"runtime {summary['runtime_s']:.0f} s — {CHAINS[chain]}")
-    print("\nPosterior correlations (λ, σ_p, σ_e)")
+    print("\nPosterior correlations (λ, σ_p, σ_o)")
     for chain, summary in summaries.items():
         rows = summary["correlation"]
-        print(f"  {chain}: ρ(λ,σ_p) = {rows[0, 1]:+.2f}, ρ(λ,σ_e) = {rows[0, 2]:+.2f}, ρ(σ_p,σ_e) = {rows[1, 2]:+.2f}")
+        print(f"  {chain}: ρ(λ,σ_p) = {rows[0, 1]:+.2f}, ρ(λ,σ_o) = {rows[0, 2]:+.2f}, ρ(σ_p,σ_o) = {rows[1, 2]:+.2f}")
 
 
 def print_comparison(summaries: dict, reference: str, others: tuple[str, ...], heading: str) -> None:
@@ -203,10 +203,10 @@ def plot_results(results: dict, true_values: dict) -> list:
     for chain in ("A", "D"):
         kept = results[chain]["params"][results[chain]["burn_in"]:]
         ax.scatter(kept[:, 0], kept[:, 2], s=3, alpha=0.25, color=CHAIN_COLORS[chain], label=f"{chain}: {CHAINS[chain]}")
-    ax.plot(true_values["self_weight"], true_values["expression_noise_sd"], marker="*", markersize=14, color="gold",
+    ax.plot(true_values["self_weight"], true_values["score_noise_sd"], marker="*", markersize=14, color="gold",
             markeredgecolor="black", linestyle="none", label="true values")
-    style_axes(ax, r"$\lambda$", r"$\sigma_e$", r"Joint posterior of $\lambda$ and $\sigma_e$", legend_fontsize=8)
-    figure_paths.append(save_figure(fig, OUTPUT_DIR / "self_weight_vs_expression_noise.png"))
+    style_axes(ax, r"$\lambda$", r"$\sigma_o$", r"Joint posterior of $\lambda$ and $\sigma_o$", legend_fontsize=8)
+    figure_paths.append(save_figure(fig, OUTPUT_DIR / "self_weight_vs_score_noise.png"))
 
     fig, ax = plt.subplots(figsize=(10, 3.6))
     ax.plot(results["D"]["loglik"], color=CHAIN_COLORS["D"], linewidth=0.6)

@@ -6,7 +6,7 @@
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import Literal, overload
+from typing import Any, Literal, overload
 
 import numpy as np
 
@@ -21,13 +21,13 @@ INFERENCE_CONFIG_PATH = REPO_ROOT / "configs" / "inference_base.yaml"
 CHECK_RESULTS_DIR = REPO_ROOT / "results" / "checks"   # each check writes to CHECK_RESULTS_DIR / <name>
 PROFILE_WIDTH_DROP = 2.0             # profile width = range of λ within this many log-units of the maximum
 BAND_SDS = 2.0                       # half-width, in sd, of the bands around estimated hidden opinions
-PARAMETER_SYMBOLS = {"self_weight": r"\lambda", "process_noise_sd": r"\sigma_p", "expression_noise_sd": r"\sigma_e"}
-PARAMETER_LABELS = {"self_weight": "λ", "process_noise_sd": "σ_p", "expression_noise_sd": "σ_e"}
+PARAMETER_SYMBOLS = {"self_weight": r"\lambda", "process_noise_sd": r"\sigma_p", "score_noise_sd": r"\sigma_o"}
+PARAMETER_LABELS = {"self_weight": "λ", "process_noise_sd": "σ_p", "score_noise_sd": "σ_o"}
 ACCEPTANCE_RANGE = (0.15, 0.50)       # acceptance rates outside it suggest a badly scaled proposal
 INTERVAL_LEVEL = 0.95                # level of the credible intervals in tables, figures and summaries
-# The parameters plus the total noise τ² = σ_p² + σ_e² and the expression share f = σ_e²/τ²
-QUANTITY_LABELS = {**PARAMETER_LABELS, "total_noise_var": "τ²", "expression_share": "f"}
-QUANTITY_SYMBOLS = {**PARAMETER_SYMBOLS, "total_noise_var": r"\tau^2", "expression_share": "f"}
+# The parameters plus the total noise τ² = σ_p² + σ_o² and the score-noise share f = σ_o²/τ²
+QUANTITY_LABELS = {**PARAMETER_LABELS, "total_noise_var": "τ²", "score_noise_share": "f"}
+QUANTITY_SYMBOLS = {**PARAMETER_SYMBOLS, "total_noise_var": r"\tau^2", "score_noise_share": "f"}
 QUANTITY_NAMES = tuple(QUANTITY_LABELS)
 
 
@@ -39,11 +39,11 @@ def load_base_config() -> Config:
 def describe_dataset(config: Config) -> str:
     """One line with the dataset's size and noise levels, printed at the top of each check."""
     return (f"Dataset: n = {config.network.n_agents}, T = {config.simulation.T}, "
-            f"σ_e = {config.model.expression_noise_sd}, σ_m = {config.model.measurement_noise_sd}")
+            f"σ_p = {config.model.process_noise_sd}, σ_o = {config.model.score_noise_sd}")
 
 
 def with_model_params(config: Config, **changes: float) -> Config:
-    """Copy of config with some model parameters changed, e.g. with_model_params(config, measurement_noise_sd=0.2)."""
+    """Copy of config with some model parameters changed, e.g. with_model_params(config, score_noise_sd=0.2)."""
     return replace(config, model=replace(config.model, **changes))
 
 
@@ -64,7 +64,7 @@ def per_agent_pf_loglik_function(
 
 def per_agent_pf_loglik_function(
     config: Config, dataset: dict, inference_config: InferenceConfig, return_filtered: bool = False
-):
+) -> tuple[Callable[[ModelParams, PerAgentNoise], Any], DrawNoise]:
     """(loglik_fn(params, u), draw_noise(rng)) for the noise-driven per-agent PF, as pseudo_marginal_mh takes them.
 
     N and the input mode come from inference_config.pmmh. With return_filtered, loglik_fn returns
@@ -84,17 +84,17 @@ def per_agent_pf_loglik_function(
 
 
 def derived_quantities(params: np.ndarray) -> np.ndarray:
-    """(..., 5) array of QUANTITY_NAMES from a (..., 3) array of (λ, σ_p, σ_e)."""
-    process_var, expression_var = params[..., 1] ** 2, params[..., 2] ** 2
-    total_noise_var = process_var + expression_var
+    """(..., 5) array of QUANTITY_NAMES from a (..., 3) array of (λ, σ_p, σ_o)."""
+    process_var, score_var = params[..., 1] ** 2, params[..., 2] ** 2
+    total_noise_var = process_var + score_var
     return np.concatenate(
-        [params, np.stack([total_noise_var, expression_var / total_noise_var], axis=-1)], axis=-1)
+        [params, np.stack([total_noise_var, score_var / total_noise_var], axis=-1)], axis=-1)
 
 
 def summarise_posterior(chain_params: list[np.ndarray]) -> dict[str, dict]:
     """Per quantity: mean, sd and 95% interval of the pooled chains, ESS summed over chains, split R-hat.
 
-    chain_params holds one (n_draws, 3) array of (λ, σ_p, σ_e) per chain, after burn-in.
+    chain_params holds one (n_draws, 3) array of (λ, σ_p, σ_o) per chain, after burn-in.
     """
     chain_draws = [derived_quantities(params) for params in chain_params]
     pooled_draws = np.concatenate(chain_draws)

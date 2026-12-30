@@ -134,7 +134,7 @@ def main() -> None:
         row = summaries[name]
         print(f"    {name:<6} {row['rmse']:>7.4f} {row['coverage']:>15.1%} {row['parameter_share']:>16.1%} "
               f"{row['median_sd']:>10.4f} {chains[name]['runtime_s']:>7.0f}s")
-    print("    expected for pmmh: RMSE about 0.053, about 95% inside, parameter share about 1%")
+    print("    pmmh on the expression-layer model (tag v0.1.0), for reference: RMSE 0.053, 96.7% inside")
 
     figure_path = plot_agent(OUTPUT_DIR / "hidden_opinion_agent.png", config, dataset,
                              chains["pmmh"]["accumulator"], SHOWN_AGENT)

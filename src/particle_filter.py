@@ -9,8 +9,8 @@ from scipy.special import logsumexp, ndtr
 
 from src import model, observation
 from src.config import ModelParams, SimulationConfig
-from src.neighbour_inputs import InputMode, validate_per_agent_inputs
-from src.observation import expression_estimate, gaussian_obs_loglik
+from src.neighbour_inputs import InputMode, neighbour_input, validate_per_agent_inputs
+from src.observation import gaussian_obs_loglik
 
 
 def systematic_resample(weights: np.ndarray, rng: np.random.Generator) -> np.ndarray:
@@ -22,8 +22,7 @@ def systematic_resample(weights: np.ndarray, rng: np.random.Generator) -> np.nda
     return np.searchsorted(cumulative_weights, positions)
 
 
-# Joint filter: each particle carries every agent's x and s, so neighbours' expressions are
-# tracked exactly (plan 1.2, version b).
+# Joint filter: each particle carries every agent's x, so the neighbours' opinions need no approximation.
 
 
 @overload
@@ -65,8 +64,7 @@ def joint_pf_loglik(
 ) -> float | tuple[float, dict]:
     """Bootstrap particle-filter estimate of log p(Y | params); y is (T, n), NaN = no post.
 
-    Particles are weighted by p(Y_t | x_t) with the expression integrated out, then s_t is
-    drawn from p(s_t | x_t, Y_t). Resamples when ESS < ess_threshold * n_particles.
+    Particles are weighted by p(Y_t | x_t). Resamples when ESS < ess_threshold * n_particles.
     If return_filtered, also returns {"filtered_mean": (T, n), "ess": (T,), "n_resamples": int},
     where filtered_mean is the weighted mean of x after weighting, before resampling.
     """
@@ -86,21 +84,18 @@ def joint_pf_loglik(
             total_loglik += step_loglik
             log_weights = unnormalised - step_loglik
 
-        expressions = observation.sample_expression_given_obs(opinions, y[t], model_params, rng)
-
         weights = np.exp(log_weights)
         ess = 1.0 / np.sum(weights**2)
         ess_history[t] = ess
         filtered_mean[t] = weights @ opinions
 
         if ess < ess_threshold * n_particles:
-            indices = systematic_resample(weights, rng)
-            opinions, expressions = opinions[indices], expressions[indices]
+            opinions = opinions[systematic_resample(weights, rng)]
             log_weights = np.full(n_particles, -np.log(n_particles))
             n_resamples += 1
 
-        if t < n_steps - 1:            # propagate to the next step: x_{t+1} from x_t and s_t
-            opinions = model.step(opinions, expressions, W, model_params, rng)
+        if t < n_steps - 1:            # propagate to the next step
+            opinions = model.step(opinions, opinions, W, model_params, rng)
 
     if return_filtered:
         return float(total_loglik), {
@@ -109,11 +104,10 @@ def joint_pf_loglik(
     return float(total_loglik)
 
 
-# Per-agent filter (plan 1.2, version a): agent i's filter tracks only x_i and replaces the
-# neighbours' hidden expressions s_{j,t-1} by an input chosen with input_mode (see
-# src/neighbour_inputs.py). In "filtered_var" each particle draws its own neighbour expressions
-# ŝ + sqrt(v) η, η ~ N(0, I). All n filters run at once in arrays of shape (N, n); column i is
-# agent i's filter and columns never interact.
+# Per-agent filter (plan 1.2): agent i's filter tracks only x_i and replaces the neighbours'
+# opinions x_{j,t-1} by an input chosen with input_mode (see src/neighbour_inputs.py). In
+# "filtered_var" each particle draws its own neighbour opinions m + sqrt(P) η, η ~ N(0, I). All n
+# filters run at once in arrays of shape (N, n); column i is agent i's filter and columns never interact.
 
 
 # The two parts that differ between the rng-based and the noise-driven per-agent filter.
@@ -143,23 +137,23 @@ def _run_per_agent_filter(
     filtered_var = np.empty((n_steps, n_agents))
     ess_history = np.empty((n_steps, n_agents))
     n_resamples = np.zeros(n_agents, dtype=int)
-    # Neighbours' expressions and their variance, set at the end of every step; first used at t = 1.
-    neighbour_expressions = np.zeros(n_agents)
-    neighbour_expression_var = np.zeros(n_agents)
+    # Neighbours' opinions and their variance, set at the end of every step; first used at t = 1.
+    neighbour_mean = np.zeros(n_agents)
+    neighbour_var = np.zeros(n_agents)
 
     opinions = sim_params.x0_mean + sim_params.x0_sd * draw_standard_normal("initial", 0)
     for t in range(n_steps):
         if t > 0:
             if input_mode == "filtered_var":
-                # Each particle row draws its own neighbour expressions. A row mixes particles of
+                # Each particle row draws its own neighbour opinions. A row mixes particles of
                 # different agents, but columns are independent filters, so sharing a row is fine.
                 input_noise = draw_standard_normal("inputs", t)
-                expressions_input = neighbour_expressions + np.sqrt(neighbour_expression_var) * input_noise
+                neighbour_opinions = neighbour_mean + np.sqrt(neighbour_var) * input_noise
             else:
                 # Shape (n,): inside step, input @ W.T = W input has shape (n,) and broadcasts over
                 # the particle rows, so column i receives the input (W input)_i.
-                expressions_input = neighbour_expressions
-            opinions = model.step(opinions, expressions_input, W, model_params, None,
+                neighbour_opinions = neighbour_mean
+            opinions = model.step(opinions, neighbour_opinions, W, model_params, None,
                                   standard_noise=draw_standard_normal("process", t))
 
         unnormalised = log_weights + gaussian_obs_loglik(y[t], opinions, model_params)
@@ -177,12 +171,7 @@ def _run_per_agent_filter(
         filtered_mean[t] = opinion_mean
         filtered_var[t] = opinion_var
 
-        if input_mode == "observed":
-            neighbour_expressions = y[t]
-        else:
-            neighbour_expressions, neighbour_expression_var = expression_estimate(
-                opinion_mean, opinion_var, y[t], model_params
-            )
+        neighbour_mean, neighbour_var = neighbour_input(input_mode, y[t], opinion_mean, opinion_var)
 
         opinions, resampled = resample_columns(t, opinions, weights, ess)
         log_weights[:, resampled] = uniform_log_weight
@@ -205,7 +194,7 @@ def per_agent_pf_loglik(
     ess_threshold: float = 0.5,
     return_filtered: Literal[False] = False,
     *,
-    input_mode: InputMode = "observed",
+    input_mode: InputMode = "filtered_var",
 ) -> float: ...
 
 
@@ -220,7 +209,7 @@ def per_agent_pf_loglik(
     ess_threshold: float = 0.5,
     *,
     return_filtered: Literal[True],
-    input_mode: InputMode = "observed",
+    input_mode: InputMode = "filtered_var",
 ) -> tuple[float, dict]: ...
 
 
@@ -234,11 +223,11 @@ def per_agent_pf_loglik(
     ess_threshold: float = 0.5,
     return_filtered: bool = False,
     *,
-    input_mode: InputMode = "observed",
+    input_mode: InputMode = "filtered_var",
 ) -> float | tuple[float, dict]:
     """Per-agent bootstrap PF; returns the log-likelihood summed over agents.
 
-    y is (T, n) with no missing posts. Each agent's column is weighted by its own post and
+    y is (T, n) with no missing posts. Each agent's column is weighted by its own score and
     resampled on its own when its ESS < ess_threshold * n_particles. input_mode chooses the
     neighbour input (see the comment above).
     If return_filtered, also returns {"per_agent_loglik": (n,), "filtered_mean": (T, n),

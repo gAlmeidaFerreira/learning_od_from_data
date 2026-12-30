@@ -1,5 +1,5 @@
 # Does sampling in "noise_split" coordinates (logit λ, log τ², logit f) mix better than in "natural"
-# ones (logit λ, log σ_p, log σ_e), and give the same posterior? Exact MH on the per-agent Kalman
+# ones (logit λ, log σ_p, log σ_o), and give the same posterior? Exact MH on the per-agent Kalman
 # likelihood ("filtered_var" inputs) on the baseline dataset of notebook 02, two chains per
 # parameterization from the coverage study's starts (report only, no assertions).
 #
@@ -83,12 +83,12 @@ def print_report(summaries: dict, minutes: dict) -> None:
 def plot_mixing(path: Path, kept_params: dict, title: str) -> Path:
     """The posterior in both coordinate systems, and the autocorrelation of f in each chain."""
     draws = derived_quantities(np.concatenate(kept_params["noise_split"]))
-    process_sd, expression_sd, total_noise_var, expression_share = draws[:, 1:].T
+    process_sd, score_sd, total_noise_var, score_noise_share = draws[:, 1:].T
     fig, axes = plt.subplots(1, 3, figsize=(14, 4.4))
     scatter_style = {"s": 3, "alpha": 0.25, "color": "0.35"}
-    axes[0].scatter(np.log(process_sd), np.log(expression_sd), **scatter_style)
-    style_axes(axes[0], r"$\log \sigma_p$", r"$\log \sigma_e$", '"natural" coordinates', legend=False)
-    axes[1].scatter(np.log(total_noise_var), np.log(expression_share / (1 - expression_share)), **scatter_style)
+    axes[0].scatter(np.log(process_sd), np.log(score_sd), **scatter_style)
+    style_axes(axes[0], r"$\log \sigma_p$", r"$\log \sigma_o$", '"natural" coordinates', legend=False)
+    axes[1].scatter(np.log(total_noise_var), np.log(score_noise_share / (1 - score_noise_share)), **scatter_style)
     style_axes(axes[1], r"$\log \tau^2$", r"$\mathrm{logit}\, f$", '"noise_split" coordinates', legend=False)
     for parameterization, chains in kept_params.items():
         for chain, params in enumerate(chains):

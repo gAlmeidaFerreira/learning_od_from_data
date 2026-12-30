@@ -1,15 +1,15 @@
 # Bias from the per-agent model's neighbour inputs. The per-agent filters replace the neighbours'
-# hidden expressions s by observed posts Y ("observed", the plug-in), by filtered estimates ŝ
-# ("filtered"), or by ŝ plus its uncertainty ("filtered_var"). Compares their estimates of λ, and
-# the widths of their likelihood profiles, with the exact joint Kalman likelihood on one dataset
-# and across measurement-noise levels (report only).
+# opinions x by their raw scores Y ("observed", the plug-in), by their filtered means m ("filtered"),
+# or by m with its variance P ("filtered_var"). Compares their estimates of λ, and the widths of
+# their likelihood profiles, with the exact joint Kalman likelihood on one dataset and across
+# score-noise levels (report only).
 #
 # Run from the repository root:  python -m checks.check_plugin_bias
 
 import os
 
-# One BLAS thread per process: on these small matrices (2n = 100) multithreaded BLAS is ~25x
-# slower (measured ~1.1 s vs ~40 ms per joint Kalman evaluation). Must be set before NumPy loads.
+# One BLAS thread per process: on these small matrices (n = 50) multithreaded BLAS is much slower.
+# Must be set before NumPy loads.
 for blas_thread_variable in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS"):
     os.environ.setdefault(blas_thread_variable, "1")
 
@@ -52,7 +52,7 @@ N_PARTICLES = 500
 PROFILE_SEED = 0
 PROFILE_GRID = np.linspace(0.05, 0.95, 37)
 ESTIMATION_GRID = np.linspace(0.05, 0.95, 91)
-MEASUREMENT_NOISE_LEVELS = [0.02, 0.05, 0.1, 0.2]
+SCORE_NOISE_LEVELS = [0.02, 0.05, 0.1, 0.2]
 DATASET_SEEDS = range(100, 120)
 WIDTH_DROP = PROFILE_WIDTH_DROP
 
@@ -110,7 +110,7 @@ def check_profiles(config: Config, dataset: dict) -> tuple[dict, dict, list[Path
     print(f"    true λ = {true_self_weight}")
 
     # The per-agent PF estimates the per-agent Kalman curve, so it is shifted by that curve's peak.
-    sigma_m_title = dataset_title(config, rf"$\sigma_m = {config.model.measurement_noise_sd}$")
+    sigma_o_title = dataset_title(config, rf"$\sigma_o = {config.model.score_noise_sd}$")
     method_styles = {method: {"color": METHOD_COLORS[method], "linewidth": 1.8} for method in METHODS}
     figure_paths = [
         plot_self_weight_profiles(  # original figure: observed (plug-in) inputs only
@@ -119,7 +119,7 @@ def check_profiles(config: Config, dataset: dict) -> tuple[dict, dict, list[Path
              ProfileCurve(kalman_profiles["observed"], "per-agent Kalman (plug-in model)", method_styles["observed"]),
              ProfileCurve(pf_profiles["observed"], rf"per-agent PF ($N = {N_PARTICLES}$, common seed)",
                           {**ESTIMATE_STYLE, "color": "C0"}, peak=kalman_profiles["observed"].max())],
-            true_self_weight, rf"Plug-in bias in the $\lambda$ profile {sigma_m_title}",
+            true_self_weight, rf"Plug-in bias in the $\lambda$ profile {sigma_o_title}",
         ),
         plot_self_weight_profiles(  # every input mode
             OUTPUT_DIR / "lambda_profiles_by_input_mode.png", PROFILE_GRID,
@@ -128,7 +128,7 @@ def check_profiles(config: Config, dataset: dict) -> tuple[dict, dict, list[Path
                             rf"per-agent PF, filtered inputs + variance ($N = {N_PARTICLES}$, common seed)",
                             {**ESTIMATE_STYLE, "color": METHOD_COLORS["filtered_var"]},
                             peak=kalman_profiles["filtered_var"].max())],
-            true_self_weight, rf"$\lambda$ profiles by neighbour-input mode {sigma_m_title}",
+            true_self_weight, rf"$\lambda$ profiles by neighbour-input mode {sigma_o_title}",
             width_level=WIDTH_DROP, figsize=(8, 4.8), legend_fontsize=8.5,
         ),
     ]
@@ -137,25 +137,25 @@ def check_profiles(config: Config, dataset: dict) -> tuple[dict, dict, list[Path
 
 def estimate_self_weight(task: tuple[Config, np.ndarray, float, int]) -> tuple[float, dict[str, tuple[float, float]]]:
     """For one dataset: (λ̂, profile width) by grid argmax for the joint Kalman and each input mode."""
-    config, W, measurement_noise_sd, dataset_seed = task
-    noise_config = with_model_params(config, measurement_noise_sd=measurement_noise_sd)
+    config, W, score_noise_sd, dataset_seed = task
+    noise_config = with_model_params(config, score_noise_sd=score_noise_sd)
     y = simulate.simulate(noise_config, W=W, rng=np.random.default_rng(dataset_seed))["y"]
     profiles = profile_by_method(y, W, noise_config, ESTIMATION_GRID)
-    return measurement_noise_sd, {
+    return score_noise_sd, {
         method: (float(ESTIMATION_GRID[profile.argmax()]), profile_width(ESTIMATION_GRID, profile))
         for method, profile in profiles.items()
     }
 
 
-def check_bias_vs_measurement_noise(config: Config, W: np.ndarray) -> tuple[dict, list[Path]]:
-    """(b) λ̂ and profile width for each method across measurement-noise levels (report only)."""
-    tasks = [(config, W, noise_sd, seed) for noise_sd in MEASUREMENT_NOISE_LEVELS for seed in DATASET_SEEDS]
+def check_bias_vs_score_noise(config: Config, W: np.ndarray) -> tuple[dict, list[Path]]:
+    """(b) λ̂ and profile width for each method across score-noise levels (report only)."""
+    tasks = [(config, W, noise_sd, seed) for noise_sd in SCORE_NOISE_LEVELS for seed in DATASET_SEEDS]
     with ProcessPoolExecutor() as pool:
         estimates = list(pool.map(estimate_self_weight, tasks))
 
     true_self_weight = config.model.self_weight
     summary: dict[float, dict[str, dict[str, float]]] = {}
-    for noise_sd in MEASUREMENT_NOISE_LEVELS:
+    for noise_sd in SCORE_NOISE_LEVELS:
         summary[noise_sd] = {}
         for method in METHODS:
             self_weight_estimates = np.array([by_method[method][0] for level, by_method in estimates if level == noise_sd])
@@ -164,11 +164,11 @@ def check_bias_vs_measurement_noise(config: Config, W: np.ndarray) -> tuple[dict
                 "mean": self_weight_estimates.mean(), "sd": self_weight_estimates.std(ddof=1), "width": widths.mean(),
             }
 
-    print(f"\n(b) λ̂ vs measurement noise: {len(DATASET_SEEDS)} datasets per σ_m on the same network "
+    print(f"\n(b) λ̂ vs score noise: {len(DATASET_SEEDS)} datasets per σ_o on the same network "
           f"(data seeds {DATASET_SEEDS.start}..{DATASET_SEEDS.stop - 1}), grid of {ESTIMATION_GRID.size} points")
-    print(f"{'σ_m':>6}  {'joint λ̂ (mean ± sd)':>21}  {'per-agent λ̂ (mean ± sd)':>25}  "
+    print(f"{'σ_o':>6}  {'joint λ̂ (mean ± sd)':>21}  {'per-agent λ̂ (mean ± sd)':>25}  "
           f"{'bias joint':>10}  {'bias per-agent':>14}")
-    for noise_sd in MEASUREMENT_NOISE_LEVELS:
+    for noise_sd in SCORE_NOISE_LEVELS:
         joint_row, observed_row = summary[noise_sd]["joint"], summary[noise_sd]["observed"]
         print(f"{noise_sd:>6}  {joint_row['mean']:>12.3f} ± {joint_row['sd']:.3f}  "
               f"{observed_row['mean']:>16.3f} ± {observed_row['sd']:.3f}  "
@@ -176,8 +176,8 @@ def check_bias_vs_measurement_noise(config: Config, W: np.ndarray) -> tuple[dict
 
     print(f"\n    By method (per-agent rows use the per-agent Kalman in that input mode); "
           f"width = mean range of λ within {WIDTH_DROP:g} of the profile maximum")
-    print(f"{'σ_m':>6}  {'method':<13} {'λ̂ mean ± sd':>15}  {'bias':>7}  {'width':>6}")
-    for noise_sd in MEASUREMENT_NOISE_LEVELS:
+    print(f"{'σ_o':>6}  {'method':<13} {'λ̂ mean ± sd':>15}  {'bias':>7}  {'width':>6}")
+    for noise_sd in SCORE_NOISE_LEVELS:
         for method in METHODS:
             row = summary[noise_sd][method]
             print(f"{noise_sd:>6}  {method:<13} {row['mean']:>7.3f} ± {row['sd']:.3f}  "
@@ -186,36 +186,36 @@ def check_bias_vs_measurement_noise(config: Config, W: np.ndarray) -> tuple[dict
     def draw_estimates(ax, methods: dict[str, str], offsets: dict[str, float]) -> None:
         """λ̂ mean ± sd for each method, offset along the log x axis so the error bars do not overlap."""
         for method, label in methods.items():
-            ax.errorbar(np.array(MEASUREMENT_NOISE_LEVELS) * offsets[method],
-                        [summary[level][method]["mean"] for level in MEASUREMENT_NOISE_LEVELS],
-                        yerr=[summary[level][method]["sd"] for level in MEASUREMENT_NOISE_LEVELS],
+            ax.errorbar(np.array(SCORE_NOISE_LEVELS) * offsets[method],
+                        [summary[level][method]["mean"] for level in SCORE_NOISE_LEVELS],
+                        yerr=[summary[level][method]["sd"] for level in SCORE_NOISE_LEVELS],
                         color=METHOD_COLORS[method], capsize=3, label=label, **POINTS_STYLE)
         mark_true_value(ax, true_self_weight, axis="y")
-        set_log_ticks(ax, MEASUREMENT_NOISE_LEVELS)
+        set_log_ticks(ax, SCORE_NOISE_LEVELS)
 
-    noise_xlabel = r"measurement noise $\sigma_m$"
+    noise_xlabel = r"score noise $\sigma_o$"
     estimate_ylabel = r"$\hat\lambda$ (mean $\pm$ sd over datasets)"
-    datasets_title = dataset_title(config, rf"{len(DATASET_SEEDS)} datasets per $\sigma_m$")
+    datasets_title = dataset_title(config, rf"{len(DATASET_SEEDS)} datasets per $\sigma_o$")
 
     # Original figure: joint vs per-agent Kalman with observed (plug-in) inputs.
     fig, ax = plt.subplots(figsize=(7, 4.5))
     draw_estimates(ax, {"joint": "joint Kalman", "observed": "per-agent Kalman"}, {"joint": 0.96, "observed": 1.04})
-    style_axes(ax, noise_xlabel, estimate_ylabel, f"Plug-in bias vs. measurement noise {datasets_title}")
-    figure_paths = [save_figure(fig, OUTPUT_DIR / "bias_vs_measurement_noise.png")]
+    style_axes(ax, noise_xlabel, estimate_ylabel, f"Plug-in bias vs. score noise {datasets_title}")
+    figure_paths = [save_figure(fig, OUTPUT_DIR / "bias_vs_score_noise.png")]
 
     # Every method: λ̂ (left) and profile width (right).
     fig, (estimate_ax, width_ax) = plt.subplots(1, 2, figsize=(12, 4.6))
     draw_estimates(estimate_ax, METHOD_LABELS, dict(zip(METHODS, (0.94, 0.98, 1.02, 1.06))))
     for method in METHODS:
-        width_ax.plot(MEASUREMENT_NOISE_LEVELS, [summary[level][method]["width"] for level in MEASUREMENT_NOISE_LEVELS],
+        width_ax.plot(SCORE_NOISE_LEVELS, [summary[level][method]["width"] for level in SCORE_NOISE_LEVELS],
                       color=METHOD_COLORS[method], label=METHOD_LABELS[method], **POINTS_STYLE)
-    set_log_ticks(width_ax, MEASUREMENT_NOISE_LEVELS)
+    set_log_ticks(width_ax, SCORE_NOISE_LEVELS)
     style_axes(estimate_ax, noise_xlabel, estimate_ylabel, r"Estimate of $\lambda$", legend_fontsize=8.5)
     style_axes(width_ax, noise_xlabel,
                rf"profile width: range of $\lambda$ with $\ell \geq \ell_{{\max}} - {WIDTH_DROP:g}$",
                "Profile width (smaller = more confident)", legend=False)
     fig.suptitle(f"Neighbour-input modes vs. joint Kalman {datasets_title}")
-    figure_paths.append(save_figure(fig, OUTPUT_DIR / "bias_vs_measurement_noise_by_input_mode.png"))
+    figure_paths.append(save_figure(fig, OUTPUT_DIR / "bias_vs_score_noise_by_input_mode.png"))
     return summary, figure_paths
 
 
@@ -228,15 +228,15 @@ def main() -> None:
     print(describe_dataset(config))
 
     argmaxes, widths, profile_paths = check_profiles(config, dataset)
-    bias_summary, bias_paths = check_bias_vs_measurement_noise(config, dataset["W"])
+    bias_summary, bias_paths = check_bias_vs_score_noise(config, dataset["W"])
 
     true_self_weight = config.model.self_weight
     print("\nSummary")
     print(f"  (a) baseline dataset, argmax λ (width), true λ = {true_self_weight}: " + ", ".join(
         f"{name} {argmaxes[name]:.3f} ({widths[name]:.3f})" for name in argmaxes))
-    print("  (b) mean bias of λ̂ [mean profile width] by σ_m:")
-    for noise_sd in MEASUREMENT_NOISE_LEVELS:
-        print(f"      σ_m={noise_sd:<5g} " + ", ".join(
+    print("  (b) mean bias of λ̂ [mean profile width] by σ_o:")
+    for noise_sd in SCORE_NOISE_LEVELS:
+        print(f"      σ_o={noise_sd:<5g} " + ", ".join(
             f"{method} {bias_summary[noise_sd][method]['mean'] - true_self_weight:+.3f} "
             f"[{bias_summary[noise_sd][method]['width']:.3f}]" for method in METHODS))
     print("  figures: " + ", ".join(str(path.relative_to(REPO_ROOT)) for path in profile_paths + bias_paths))

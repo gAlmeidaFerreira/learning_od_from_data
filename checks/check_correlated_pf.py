@@ -48,20 +48,20 @@ PROFILE_NOISE_SEED = 0
 PROFILE_GRID = np.linspace(0.05, 0.95, 37)
 PROFILE_WINDOW = 20.0                # RMS over grid points within this many units of the Kalman maximum
 
-PROPOSAL_STEP = 0.05                 # shift of logit λ, log σ_p and log σ_e from the true ψ to ψ'
+PROPOSAL_STEP = 0.05                 # shift of logit λ, log σ_p and log σ_o from the true ψ to ψ'
 PAYOFF_PARTICLE_COUNTS = [100, 500]
 PAYOFF_CORRELATIONS = [0.0, 0.9, 0.99, 0.999]
 PAYOFF_SEEDS = range(1000, 1050)     # same seeds for every (N, ρ), so the rows are paired
 
 
 def proposal_params(params: ModelParams, shift: float = PROPOSAL_STEP) -> ModelParams:
-    """ψ' with logit λ, log σ_p and log σ_e each shifted by `shift`."""
+    """ψ' with logit λ, log σ_p and log σ_o each shifted by `shift`."""
     logit_self_weight = np.log(params.self_weight / (1 - params.self_weight)) + shift
     return replace(
         params,
         self_weight=float(1 / (1 + np.exp(-logit_self_weight))),
         process_noise_sd=float(params.process_noise_sd * np.exp(shift)),
-        expression_noise_sd=float(params.expression_noise_sd * np.exp(shift)),
+        score_noise_sd=float(params.score_noise_sd * np.exp(shift)),
     )
 
 
@@ -184,7 +184,7 @@ def check_correlation_payoff(config: Config, dataset: dict, pool: ProcessPoolExe
     cheapest = min(reaching_target, key=lambda key: (key[0], key[1])) if reaching_target else None
 
     print(f"\n(c) Correlation payoff: D = log p̂(ψ', u') − log p̂(ψ, u), \"filtered_var\", ψ = truth, ψ' = logit λ, "
-          f"log σ_p, log σ_e each +{PROPOSAL_STEP}; {len(PAYOFF_SEEDS)} replicates per row")
+          f"log σ_p, log σ_o each +{PROPOSAL_STEP}; {len(PAYOFF_SEEDS)} replicates per row")
     print(f"    {'N':>5} {'ρ':>6} {'sd(D)':>8} {'mean(D)':>9}")
     for (n_particles, correlation), row in summary.items():
         marker = "  ← cheapest with sd(D) ≤ 1" if (n_particles, correlation) == cheapest else ""

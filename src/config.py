@@ -32,8 +32,7 @@ class ModelParams:
     dynamics: str
     self_weight: float
     process_noise_sd: float
-    expression_noise_sd: float
-    measurement_noise_sd: float
+    score_noise_sd: float
     observation: str
 
 

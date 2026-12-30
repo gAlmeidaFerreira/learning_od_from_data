@@ -97,8 +97,7 @@ def check_filtered_means(config: Config, dataset: dict) -> float:
         dataset["y"], dataset["W"], config.model, config.simulation, n_particles,
         np.random.default_rng(0), return_filtered=True,
     )
-    n_agents = dataset["W"].shape[0]
-    max_gap = np.max(np.abs(diagnostics["filtered_mean"] - kalman_means[:, :n_agents]))
+    max_gap = np.max(np.abs(diagnostics["filtered_mean"] - kalman_means))
     print(f"\n(b) Filtered means at N = {n_particles}: max_(i,t) |PF − Kalman| = {max_gap:.4f}")
     assert max_gap < 0.02, f"filtered means differ by {max_gap:.4f} (limit 0.02)"
     return max_gap

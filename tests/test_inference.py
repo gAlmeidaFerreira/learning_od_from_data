@@ -16,8 +16,8 @@ from src.inference import (
     to_unconstrained,
 )
 
-MODEL_PARAMS = ModelParams(dynamics="degroot", self_weight=0.3, process_noise_sd=0.05, expression_noise_sd=0.05,
-                           measurement_noise_sd=0.1, observation="continuous")
+MODEL_PARAMS = ModelParams(dynamics="degroot", self_weight=0.3, process_noise_sd=0.05, score_noise_sd=0.1,
+                           observation="continuous")
 N_RANDOM_POINTS = 10
 FINITE_DIFFERENCE_STEP = 1e-5
 
@@ -29,7 +29,7 @@ def random_thetas(parameterization: Parameterization) -> np.ndarray:
 
 
 def natural_scale(theta: np.ndarray, parameterization: Parameterization) -> np.ndarray:
-    """(λ, σ_p, σ_e) at θ."""
+    """(λ, σ_p, σ_o) at θ."""
     params = from_unconstrained(theta, MODEL_PARAMS, parameterization)
     return np.array([getattr(params, name) for name in PARAMETER_NAMES])
 
